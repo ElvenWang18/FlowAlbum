@@ -7,6 +7,7 @@ Item {
 
     property string viewMode: "shelf" // "shelf" | "grid"
     property var groups: []
+    property color shelfPlankColor: "#26282E"
 
     signal albumOpened(var albumId)
     signal albumPlayRequested(var albumId)
@@ -131,7 +132,8 @@ Item {
                                         anchors.right: parent.right
                                         height: 7
                                         radius: 2
-                                        color: "#26282E"
+                                        color: root.shelfPlankColor
+                                        Behavior on color { ColorAnimation { duration: 420 } }
 
                                         // Top specular front-lip catch light
                                         Rectangle {

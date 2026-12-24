@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1E2436"/>
+      <stop offset="52%" stop-color="#151824"/>
+      <stop offset="100%" stop-color="#0D0F16"/>
+    </linearGradient>
+    <linearGradient id="sleeveGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#353B52"/>
+      <stop offset="100%" stop-color="#1F222E"/>
+    </linearGradient>
+    <linearGradient id="flowRibbon" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#78B8FF"/>
+      <stop offset="50%" stop-color="#C88EF6"/>
+      <stop offset="100%" stop-color="#F2B46D"/>
+    </linearGradient>
+    <linearGradient id="discGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#2D3244"/>
+      <stop offset="50%" stop-color="#1A1D28"/>
+      <stop offset="100%" stop-color="#3B4258"/>
+    </linearGradient>
+    <linearGradient id="spineGold" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#F4C77B"/>
+      <stop offset="100%" stop-color="#D98A4E"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Modern Squircle App Base -->
+  <rect x="24" y="24" width="464" height="464" rx="112" fill="url(#bgGrad)"/>
+  <rect x="25.5" y="25.5" width="461" height="461" rx="110.5" fill="none" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="3"/>
+
+  <!-- Subtle peeking CD disc emerging from the right side of the album sleeve -->
+  <circle cx="316" cy="256" r="118" fill="url(#discGrad)" stroke="#FFFFFF" stroke-opacity="0.16" stroke-width="2.5"/>
+  <circle cx="316" cy="256" r="88" fill="none" stroke="#FFFFFF" stroke-opacity="0.08" stroke-width="1.5"/>
+  <circle cx="316" cy="256" r="64" fill="none" stroke="#FFFFFF" stroke-opacity="0.06" stroke-width="1.5"/>
+  <circle cx="316" cy="256" r="38" fill="#171A24" stroke="url(#flowRibbon)" stroke-width="4"/>
+  <circle cx="316" cy="256" r="13" fill="#0F1118" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="2"/>
+
+  <!-- Physical Album Sleeve (Jewel-case silhouette with spine) -->
+  <rect x="92" y="122" width="236" height="268" rx="22" fill="url(#sleeveGrad)" stroke="#FFFFFF" stroke-opacity="0.20" stroke-width="2.5"/>
+  <!-- Spine hinge bar -->
+  <rect x="92" y="122" width="32" height="268" rx="12" fill="#191C26"/>
+  <rect x="94" y="124" width="28" height="10" rx="5" fill="url(#spineGold)"/>
+  <line x1="124" y1="124" x2="124" y2="388" stroke="#FFFFFF" stroke-opacity="0.16" stroke-width="2"/>
+
+  <!-- Flowing Acoustic Wave / Silk Melody Ribbon across the album face -->
+  <path d="M 148 292 C 176 232, 206 322, 240 250 C 266 196, 294 248, 306 218"
+        fill="none" stroke="url(#flowRibbon)" stroke-width="16" stroke-linecap="round"/>
+  <path d="M 152 332 C 186 292, 220 348, 260 296 C 280 270, 296 286, 306 272"
+        fill="none" stroke="url(#flowRibbon)" stroke-opacity="0.48" stroke-width="9" stroke-linecap="round"/>
+
+  <!-- Minimalist star spark accent -->
+  <circle cx="164" cy="182" r="7" fill="#F4C77B" fill-opacity="0.92"/>
+  <circle cx="192" cy="182" r="4" fill="#78B8FF" fill-opacity="0.78"/>
+</svg>

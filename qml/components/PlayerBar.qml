@@ -9,8 +9,13 @@ Rectangle {
     signal immersiveRequested()
     signal eqRequested()
 
+    property color dockColor: "#F2161619"
+    property color accentColor: "#F2F2F7"
+    property color separatorColor: "#18FFFFFF"
+
     height: 86
-    color: "#F2161619"
+    color: dockColor
+    Behavior on color { ColorAnimation { duration: 420; easing.type: Easing.InOutQuad } }
 
     property bool draggingSeek: false
     property real dragSeekMs: 0
@@ -31,7 +36,7 @@ Rectangle {
         anchors.left: parent.left
         anchors.right: parent.right
         height: 1
-        color: "#18FFFFFF"
+        color: root.separatorColor
     }
 
     // Upper Row (54px, high z so CreamButtons melt cleanly above bottom progress strip without clipping)
@@ -520,7 +525,8 @@ Rectangle {
                         width: parent.width * seekBar.progressRatio
                         height: parent.height
                         radius: parent.radius
-                        color: "#F2F2F7"
+                        color: root.accentColor
+                        Behavior on color { ColorAnimation { duration: 420 } }
                     }
                 }
 

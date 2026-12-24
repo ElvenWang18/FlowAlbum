@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(AlbumPlayer VERSION 0.3.0 LANGUAGES CXX)
+project(FlowAlbum VERSION 0.3.5 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -20,7 +20,7 @@ find_package(Qt6 6.8 REQUIRED COMPONENTS
 
 qt_standard_project_setup(REQUIRES 6.8)
 
-qt_add_executable(AlbumPlayer
+qt_add_executable(FlowAlbum
     src/main.cpp
     src/core/Types.h
     src/core/MetadataReader.h
@@ -57,19 +57,21 @@ qt_add_executable(AlbumPlayer
     src/ui/WindowHelper.cpp
     src/ui/AppController.h
     src/ui/AppController.cpp
+    assets/flowalbum.rc
 )
 
-qt6_add_shaders(AlbumPlayer "albumplayer_shaders"
+qt6_add_shaders(FlowAlbum "flowalbum_shaders"
     PREFIX "/shaders"
     BASE "shaders"
     FILES
         shaders/fluid_backdrop.frag
 )
 
-qt_add_resources(AlbumPlayer "albumplayer_icons"
+qt_add_resources(FlowAlbum "flowalbum_icons"
     PREFIX "/icons"
     BASE "assets/icons"
     FILES
+        assets/icons/app-icon.svg
         assets/icons/booklet.svg
         assets/icons/chevron-down.svg
         assets/icons/chevron-left.svg
@@ -85,6 +87,7 @@ qt_add_resources(AlbumPlayer "albumplayer_icons"
         assets/icons/lyrics.svg
         assets/icons/music-note.svg
         assets/icons/next.svg
+        assets/icons/palette.svg
         assets/icons/pause.svg
         assets/icons/play.svg
         assets/icons/prev.svg
@@ -111,14 +114,15 @@ set_source_files_properties(qml/theme/Theme.qml PROPERTIES
     QT_QML_SINGLETON_TYPE TRUE
 )
 
-qt_add_qml_module(AlbumPlayer
-    URI AlbumPlayer
+qt_add_qml_module(FlowAlbum
+    URI FlowAlbum
     VERSION 1.0
     QML_FILES
         qml/Main.qml
         qml/theme/Theme.qml
         qml/components/SvgIcon.qml
         qml/components/CreamButton.qml
+        qml/components/ThemeAtmosphere.qml
         qml/components/AlbumCard.qml
         qml/components/CdSpineItem.qml
         qml/components/AlbumShelfView.qml
@@ -132,12 +136,12 @@ qt_add_qml_module(AlbumPlayer
         qml/components/EqPanel.qml
 )
 
-target_include_directories(AlbumPlayer PRIVATE
+target_include_directories(FlowAlbum PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/miniaudio
 )
 
-target_link_libraries(AlbumPlayer PRIVATE
+target_link_libraries(FlowAlbum PRIVATE
     Qt6::Core
     Qt6::Gui
     Qt6::Svg
@@ -150,14 +154,14 @@ target_link_libraries(AlbumPlayer PRIVATE
 )
 
 if (WIN32)
-    target_link_libraries(AlbumPlayer PRIVATE ole32 winmm uuid ksuser user32)
-    set_target_properties(AlbumPlayer PROPERTIES
+    target_link_libraries(FlowAlbum PRIVATE ole32 winmm uuid ksuser user32)
+    set_target_properties(FlowAlbum PROPERTIES
         WIN32_EXECUTABLE TRUE
     )
 endif()
 
 enable_testing()
-add_executable(AlbumPlayerTests
+add_executable(FlowAlbumTests
     tests/CoreSmokeTest.cpp
     src/core/Types.h
     src/core/MetadataReader.h
@@ -184,17 +188,17 @@ add_executable(AlbumPlayerTests
     src/ui/EqController.h
     src/ui/EqController.cpp
 )
-target_include_directories(AlbumPlayerTests PRIVATE
+target_include_directories(FlowAlbumTests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/miniaudio
 )
-target_link_libraries(AlbumPlayerTests PRIVATE
+target_link_libraries(FlowAlbumTests PRIVATE
     Qt6::Core
     Qt6::Gui
     Qt6::Sql
     Qt6::Concurrent
 )
 if (WIN32)
-    target_link_libraries(AlbumPlayerTests PRIVATE ole32 winmm uuid ksuser)
+    target_link_libraries(FlowAlbumTests PRIVATE ole32 winmm uuid ksuser)
 endif()
-add_test(NAME CoreSmokeTest COMMAND AlbumPlayerTests)
+add_test(NAME CoreSmokeTest COMMAND FlowAlbumTests)

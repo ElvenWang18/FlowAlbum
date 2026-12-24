@@ -1,6 +1,6 @@
-# Album Player
+# FlowAlbum
 
-纯自用 Windows 原生 C++20 + Qt 6（QML）专辑向音乐播放器 —— **数字 CD 柜 + 沉浸歌词厅 + 双人独立调音台**。
+纯自用 / 分享级 Windows 原生 C++20 + Qt 6（QML）专辑向音乐播放器 —— **立体 3D CD 柜 + 沉浸歌词厅 + 自研 Biquad 调音台**。
 
 - 产品需求文档：[docs/PRD.md](docs/PRD.md)
 - 架构与数据设计：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)

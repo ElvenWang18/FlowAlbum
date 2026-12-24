@@ -4,6 +4,8 @@
 #include "core/ColorExtractor.h"
 
 #include <QDir>
+#include <QFile>
+#include <QFileInfo>
 #include <QMetaObject>
 #include <QStandardPaths>
 #include <QVariantMap>
@@ -84,6 +86,29 @@ bool AppController::initialize(const QString& dataDirOverride) {
                                 ? QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)
                                 : dataDirOverride;
     QDir().mkpath(dataDir);
+
+    // Seamless one-time migration from legacy "AlbumPlayer" data directory so existing albums & EQ stay intact
+    if (dataDirOverride.isEmpty()) {
+        const QString targetDb = QDir(dataDir).filePath(QStringLiteral("library.sqlite"));
+        if (!QFileInfo::exists(targetDb)) {
+            const QString genericLocal = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
+            const QString legacyDir = QDir(genericLocal).filePath(QStringLiteral("AlbumPlayer/AlbumPlayer"));
+            const QString legacyDb = QDir(legacyDir).filePath(QStringLiteral("library.sqlite"));
+            if (QFileInfo::exists(legacyDb)) {
+                QFile::copy(legacyDb, targetDb);
+                for (const QString& sub : {QStringLiteral("covers"), QStringLiteral("lyrics_cache")}) {
+                    const QDir srcSub(QDir(legacyDir).filePath(sub));
+                    if (srcSub.exists()) {
+                        const QString dstSubPath = QDir(dataDir).filePath(sub);
+                        QDir().mkpath(dstSubPath);
+                        for (const QFileInfo& fi : srcSub.entryInfoList(QDir::Files)) {
+                            QFile::copy(fi.absoluteFilePath(), QDir(dstSubPath).filePath(fi.fileName()));
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     m_db = std::make_unique<core::LibraryDatabase>(QDir(dataDir).filePath(QStringLiteral("library.sqlite")));
     if (!m_db->initialize()) {
@@ -295,6 +320,18 @@ void AppController::setAlbumViewMode(const QString& mode) {
     const QString normalized = (mode == QStringLiteral("grid")) ? QStringLiteral("grid") : QStringLiteral("shelf");
     if (m_uiPrefs.albumViewMode == normalized) return;
     m_uiPrefs.albumViewMode = normalized;
+    emit uiPreferencesChanged();
+    scheduleSaveUiPreferences();
+}
+
+void AppController::setThemeId(const QString& themeId) {
+    QString normalized = QStringLiteral("classic");
+    if (themeId == QStringLiteral("christmas") || themeId == QStringLiteral("halloween") ||
+        themeId == QStringLiteral("sakura") || themeId == QStringLiteral("ocean")) {
+        normalized = themeId;
+    }
+    if (m_uiPrefs.themeId == normalized) return;
+    m_uiPrefs.themeId = normalized;
     emit uiPreferencesChanged();
     scheduleSaveUiPreferences();
 }

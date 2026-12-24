@@ -96,6 +96,7 @@ class AppController : public QObject {
     Q_PROPERTY(bool showTranslation READ showTranslation WRITE setShowTranslation NOTIFY uiPreferencesChanged)
     Q_PROPERTY(bool showRomaji READ showRomaji WRITE setShowRomaji NOTIFY uiPreferencesChanged)
     Q_PROPERTY(QString albumViewMode READ albumViewMode WRITE setAlbumViewMode NOTIFY uiPreferencesChanged)
+    Q_PROPERTY(QString themeId READ themeId WRITE setThemeId NOTIFY uiPreferencesChanged)
 
 public:
     explicit AppController(QObject* parent = nullptr);
@@ -171,6 +172,8 @@ public:
     void setShowRomaji(bool show);
     QString albumViewMode() const { return m_uiPrefs.albumViewMode; }
     void setAlbumViewMode(const QString& mode);
+    QString themeId() const { return m_uiPrefs.themeId; }
+    void setThemeId(const QString& themeId);
 
     Q_INVOKABLE void importFolder(const QUrl& folderUrl);
     Q_INVOKABLE void importFolderPath(const QString& folderPath);

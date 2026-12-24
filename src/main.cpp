@@ -2,22 +2,24 @@
 
 #include <QFont>
 #include <QGuiApplication>
+#include <QIcon>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickStyle>
 
 int main(int argc, char* argv[]) {
     QGuiApplication app(argc, argv);
-    app.setOrganizationName(QStringLiteral("AlbumPlayer"));
-    app.setApplicationName(QStringLiteral("AlbumPlayer"));
-    app.setApplicationVersion(QStringLiteral("0.2.5"));
+    app.setOrganizationName(QStringLiteral("FlowAlbum"));
+    app.setApplicationName(QStringLiteral("FlowAlbum"));
+    app.setApplicationVersion(QStringLiteral("0.3.5"));
+    app.setWindowIcon(QIcon(QStringLiteral(":/icons/app-icon.svg")));
 
-    // Clean modern sans-serif typography for Chinese + English metadata & lyrics
+    // Clean modern sans-serif typography for Chinese + English metadata
     QFont defaultFont(QStringLiteral("Microsoft YaHei UI"));
     defaultFont.setStyleStrategy(QFont::PreferAntialias);
     app.setFont(defaultFont);
 
-    // Use Basic style so custom Apple Music-inspired translucent styling renders cleanly
+    // Use Basic style so custom minimalist dark styling renders cleanly
     QQuickStyle::setStyle(QStringLiteral("Basic"));
 
     ui::AppController controller;
@@ -51,6 +53,6 @@ int main(int argc, char* argv[]) {
         Qt::QueuedConnection
     );
 
-    engine.loadFromModule(QStringLiteral("AlbumPlayer"), QStringLiteral("Main"));
+    engine.loadFromModule(QStringLiteral("FlowAlbum"), QStringLiteral("Main"));
     return app.exec();
 }

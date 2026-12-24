@@ -4,6 +4,7 @@ import QtQuick.Dialogs
 import QtQuick.Layouts
 import QtQuick.Window
 import "components"
+import "theme"
 
 Window {
     id: mainWindow
@@ -12,8 +13,10 @@ Window {
     minimumWidth: 380
     minimumHeight: 540
     visible: true
-    title: "Album Player"
-    color: "#1B1C1F"
+    title: "FlowAlbum"
+    readonly property var activeTheme: Theme.spec(appController.themeId)
+    color: activeTheme.bgCanvas
+    Behavior on color { ColorAnimation { duration: 420; easing.type: Easing.InOutQuad } }
     flags: Qt.Window | Qt.FramelessWindowHint
 
     property bool nowPlayingOpen: false
@@ -118,7 +121,8 @@ Window {
                 id: titleBar
                 Layout.fillWidth: true
                 height: 52
-                color: "#161618"
+                color: mainWindow.activeTheme.bgChrome
+                Behavior on color { ColorAnimation { duration: 420; easing.type: Easing.InOutQuad } }
                 z: 35
 
                 // Drag to move window, double-click to maximize/restore
@@ -133,7 +137,7 @@ Window {
                     anchors.right: parent.right
                     anchors.bottom: parent.bottom
                     height: 1
-                    color: "#14FFFFFF"
+                    color: mainWindow.activeTheme.borderSubtle
                 }
 
                 RowLayout {
@@ -154,13 +158,24 @@ Window {
                         onClicked: appController.closeAlbum()
                     }
 
-                    // Minimalist Title + subtle numeric count
+                    // Original FlowAlbum SVG Brand Icon + Minimalist Title + count
+                    Image {
+                        visible: !appController.hasSelectedAlbum
+                        source: "qrc:/icons/app-icon.svg"
+                        sourceSize: Qt.size(44, 44)
+                        width: 22
+                        height: 22
+                        smooth: true
+                        mipmap: true
+                    }
+
                     Text {
                         visible: !appController.hasSelectedAlbum
-                        text: "专辑"
+                        text: "FlowAlbum"
                         color: "#F5F5F7"
-                        font.pixelSize: 16
+                        font.pixelSize: 15
                         font.weight: Font.Bold
+                        font.letterSpacing: 0.3
                     }
 
                     Text {
@@ -385,6 +400,97 @@ Window {
                             groupState: titleCreamGroup
                             onClicked: folderDialog.open()
                         }
+
+                        // Theme palette switcher (Classic / Christmas / Halloween / Sakura / Ocean)
+                        CreamButton {
+                            id: themeBtn
+                            iconName: "palette"
+                            label: "主题风格"
+                            iconSize: 15
+                            active: themePopup.visible || appController.themeId !== "classic"
+                            hasBadgeDot: appController.themeId !== "classic"
+                            badgeColor: mainWindow.activeTheme.accent
+                            groupState: titleCreamGroup
+                            onClicked: themePopup.visible ? themePopup.close() : themePopup.open()
+
+                            Popup {
+                                id: themePopup
+                                x: Math.max(-180, Math.round((parent.width - width) / 2))
+                                y: parent.height + 6
+                                width: 196
+                                padding: 6
+                                closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+
+                                background: Rectangle {
+                                    radius: 11
+                                    color: "#F61C1C21"
+                                    border.width: 1
+                                    border.color: "#28FFFFFF"
+                                }
+
+                                contentItem: Column {
+                                    spacing: 3
+                                    Repeater {
+                                        model: Theme.presets
+                                        Rectangle {
+                                            required property var modelData
+                                            readonly property bool selected: appController.themeId === modelData.id
+                                            width: themePopup.width - 12
+                                            height: 34
+                                            radius: 7
+                                            color: selected ? "#24FFFFFF" : (thItemM.containsMouse ? "#14FFFFFF" : "transparent")
+
+                                            RowLayout {
+                                                anchors.fill: parent
+                                                anchors.leftMargin: 10
+                                                anchors.rightMargin: 10
+                                                spacing: 8
+
+                                                // Dual-tone theme swatch
+                                                Row {
+                                                    spacing: -4
+                                                    Rectangle {
+                                                        width: 12; height: 12; radius: 6
+                                                        color: modelData.bgCanvas
+                                                        border.width: 1; border.color: "#55FFFFFF"
+                                                    }
+                                                    Rectangle {
+                                                        width: 12; height: 12; radius: 6
+                                                        color: modelData.accent
+                                                        border.width: 1; border.color: "#44000000"
+                                                    }
+                                                }
+
+                                                Text {
+                                                    Layout.fillWidth: true
+                                                    text: modelData.name
+                                                    color: selected ? "#FFFFFF" : "#D4D4DC"
+                                                    font.pixelSize: 12
+                                                    font.weight: selected ? Font.DemiBold : Font.Normal
+                                                }
+
+                                                Text {
+                                                    text: modelData.tag
+                                                    color: selected ? modelData.accent : "#6E6E78"
+                                                    font.pixelSize: 10
+                                                }
+                                            }
+
+                                            MouseArea {
+                                                id: thItemM
+                                                anchors.fill: parent
+                                                hoverEnabled: true
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: {
+                                                    appController.themeId = modelData.id
+                                                    themePopup.close()
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     // Hairline divider before window controls
@@ -558,12 +664,22 @@ Window {
                     }
                 }
 
+                // Subtle Holiday & Seasonal Atmosphere (non-interactive backdrop layer)
+                ThemeAtmosphere {
+                    anchors.fill: parent
+                    z: 1
+                    themeId: appController.themeId
+                    active: mainWindow.visibility !== Window.Minimized && !mainWindow.nowPlayingOpen
+                }
+
                 // Grouped 3D Physical CD Spine Bookshelf <-> Apple Music Flat Cover Grid
                 AlbumShelfView {
                     anchors.fill: parent
+                    z: 2
                     visible: !appController.hasSelectedAlbum && albumModel.count > 0
                     viewMode: appController.albumViewMode
                     groups: albumModel.groupedAlbums
+                    shelfPlankColor: mainWindow.activeTheme.shelfPlank
                     onAlbumOpened: function(id) { appController.openAlbum(id) }
                     onAlbumPlayRequested: function(id) { appController.playAlbumFromStart(id) }
                     onAlbumFavoriteToggled: function(id) { appController.toggleAlbumFavorite(id) }
@@ -572,6 +688,7 @@ Window {
                 // Responsive Album Detail View
                 AlbumDetailView {
                     anchors.fill: parent
+                    z: 2
                     visible: appController.hasSelectedAlbum
                     onBackRequested: appController.closeAlbum()
                     onOpenBookletRequested: bookletLightbox.open(appController.selectedBookletPages, 0)
@@ -583,6 +700,9 @@ Window {
                     anchors.right: parent.right
                     anchors.bottom: parent.bottom
                     z: 20
+                    dockColor: mainWindow.activeTheme.bgDock
+                    accentColor: mainWindow.activeTheme.accent
+                    separatorColor: mainWindow.activeTheme.borderSubtle
 
                     onImmersiveRequested: {
                         if (appController.hasActivePlayback) {
