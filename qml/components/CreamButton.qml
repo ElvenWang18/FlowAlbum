@@ -71,7 +71,7 @@ Item {
 
     Timer {
         id: meltTimer
-        interval: 1500
+        interval: 800
         repeat: false
         onTriggered: {
             if (btnMouse.containsMouse && !btnMouse.pressed && root.enabledBtn && root.label !== "") {

@@ -6,8 +6,35 @@ Item {
     id: root
 
     property string viewMode: "shelf" // "shelf" | "grid"
+    property string displayedMode: viewMode
     property var groups: []
     property color shelfPlankColor: "#26282E"
+
+    onViewModeChanged: {
+        if (viewMode !== displayedMode) {
+            modeSwitchAnim.restart()
+        }
+    }
+
+    SequentialAnimation {
+        id: modeSwitchAnim
+        ParallelAnimation {
+            NumberAnimation { target: mainColumn; property: "opacity"; to: 0.0; duration: 140; easing.type: Easing.InCubic }
+            NumberAnimation { target: mainColumn; property: "scale"; to: 0.965; duration: 140; easing.type: Easing.InCubic }
+            NumberAnimation { target: mainColumn; property: "y"; to: 28; duration: 140; easing.type: Easing.InCubic }
+        }
+        ScriptAction {
+            script: {
+                root.displayedMode = root.viewMode
+                mainColumn.y = 32
+            }
+        }
+        ParallelAnimation {
+            NumberAnimation { target: mainColumn; property: "opacity"; to: 1.0; duration: 260; easing.type: Easing.OutCubic }
+            NumberAnimation { target: mainColumn; property: "scale"; to: 1.0; duration: 280; easing.type: Easing.OutCubic }
+            NumberAnimation { target: mainColumn; property: "y"; to: 20; duration: 280; easing.type: Easing.OutCubic }
+        }
+    }
 
     signal albumOpened(var albumId)
     signal albumPlayRequested(var albumId)
@@ -49,6 +76,7 @@ Item {
             y: 20
             width: root.innerWidth
             spacing: 28
+            transformOrigin: Item.Top
 
             Repeater {
                 model: root.groups
@@ -87,12 +115,12 @@ Item {
 
                     // Mode A: 3D Physical CD Jewel-Case Bookshelf with Depth Ledge
                     Column {
-                        visible: root.viewMode === "shelf"
+                        visible: root.displayedMode === "shelf"
                         width: parent.width
                         spacing: 22
 
                         Repeater {
-                            model: root.viewMode === "shelf"
+                            model: root.displayedMode === "shelf"
                                    ? root.chunkAlbums(groupBlock.modelData.albums, root.spinesPerRow)
                                    : []
 
@@ -206,14 +234,14 @@ Item {
 
                     // Mode B: Clean Apple Music Flat Cover Grid
                     Grid {
-                        visible: root.viewMode === "grid"
+                        visible: root.displayedMode === "grid"
                         width: parent.width
                         columns: root.gridColumns
                         columnSpacing: 16
                         rowSpacing: 22
 
                         Repeater {
-                            model: root.viewMode === "grid" ? groupBlock.modelData.albums : []
+                            model: root.displayedMode === "grid" ? groupBlock.modelData.albums : []
 
                             AlbumCard {
                                 required property var modelData
