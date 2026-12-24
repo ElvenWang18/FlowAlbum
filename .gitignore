@@ -1,0 +1,12 @@
+build/
+.cache/
+*.user
+*.pdb
+*.log
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.tmp
+CMakeUserPresets.json
+.DS_Store
+Thumbs.db

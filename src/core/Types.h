@@ -1,0 +1,82 @@
+#pragma once
+
+#include <QString>
+#include <cstdint>
+
+namespace core {
+
+struct AlbumPalette {
+    QString accentHex = QStringLiteral("#5A8AC6");
+    QString secondaryHex = QStringLiteral("#7064B8");
+    QString highlightHex = QStringLiteral("#9DC4F2");
+    QString ambientHex = QStringLiteral("#182230");
+};
+
+struct AlbumInfo {
+    std::int64_t id = 0;
+    QString title;
+    QString artist;
+    int year = 0;
+    QString folderPath;
+    QString coverPath;
+    QString accentColor = QStringLiteral("#5A8AC6");
+    QString secondaryColor = QStringLiteral("#7064B8");
+    QString highlightColor = QStringLiteral("#9DC4F2");
+    QString ambientColor = QStringLiteral("#182230");
+    bool isFavorite = false;
+    QString sourceType = QStringLiteral("local");
+    int trackCount = 0;
+    std::int64_t totalDurationMs = 0;
+    std::int64_t addedAt = 0;
+};
+
+struct TrackInfo {
+    std::int64_t id = 0;
+    std::int64_t albumId = 0;
+    int discNumber = 1;
+    int trackNumber = 0;
+    QString title;
+    QString artist;
+    QString filePath;
+    std::int64_t durationMs = 0;
+    int sampleRate = 0;
+    int bitDepth = 0;
+    QString codec;
+    bool isLoved = false;
+    int lyricOffsetMs = 0;
+};
+
+struct BookletImage {
+    QString filePath;
+    QString fileName;
+    qint64 fileSize = 0;
+};
+
+struct PlaybackSnapshot {
+    std::int64_t albumId = 0;
+    std::int64_t trackId = 0;
+    std::int64_t positionMs = 0;
+    double volume = 0.85;
+};
+
+struct UiPreferences {
+    bool desktopLyricEnabled = false;
+    bool desktopLyricLocked = false;
+    int desktopLyricX = -1;
+    int desktopLyricY = -1;
+    int desktopLyricWidth = 760;
+    int desktopLyricFontSize = 26;
+    bool showTranslation = true;
+    bool showRomaji = true;
+    QString albumViewMode = QStringLiteral("shelf");
+};
+
+enum class AlbumSortMode {
+    FavoriteFirst = 0,
+    YearDesc = 1,
+    YearAsc = 2,
+    ArtistAsc = 3,
+    TitleAsc = 4
+};
+
+} // namespace core

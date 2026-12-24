@@ -1,0 +1,547 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Effects
+import QtQuick.Layouts
+
+Rectangle {
+    id: root
+
+    signal immersiveRequested()
+
+    height: 86
+    color: "#F2161619"
+
+    property bool draggingSeek: false
+    property real dragSeekMs: 0
+    readonly property bool compactMode: width < 680
+    readonly property bool ultraNarrow: width < 460
+    readonly property string volumeIconName: (appController.isMuted || appController.volume <= 0.01)
+                                             ? "volume-mute"
+                                             : (appController.volume < 0.5 ? "volume-low" : "volume-high")
+
+    QtObject {
+        id: playerCreamGroup
+        property var meltedButton: null
+    }
+
+    // Top 1px subtle separator
+    Rectangle {
+        anchors.top: parent.top
+        anchors.left: parent.left
+        anchors.right: parent.right
+        height: 1
+        color: "#18FFFFFF"
+    }
+
+    // Upper Row (54px, high z so CreamButtons melt cleanly above bottom progress strip without clipping)
+    Item {
+        id: topRow
+        anchors.top: parent.top
+        anchors.left: parent.left
+        anchors.right: parent.right
+        height: 54
+        z: 30
+
+        readonly property int sideMaxWidth: Math.max(40, Math.floor(width / 2) - 84)
+
+        // Left: 40x40 static artwork + track/artist + heart SVG
+        RowLayout {
+            anchors.left: parent.left
+            anchors.leftMargin: root.ultraNarrow ? 12 : 18
+            anchors.verticalCenter: parent.verticalCenter
+            width: Math.max(40, topRow.sideMaxWidth - (root.ultraNarrow ? 14 : 24))
+            spacing: 10
+
+            Item {
+                Layout.preferredWidth: 40
+                Layout.preferredHeight: 40
+
+                Rectangle {
+                    id: miniMask
+                    anchors.fill: parent
+                    radius: 6
+                    visible: false
+                    layer.enabled: true
+                }
+
+                Item {
+                    id: miniCoverSource
+                    anchors.fill: parent
+                    visible: false
+                    layer.enabled: true
+
+                    Rectangle {
+                        anchors.fill: parent
+                        color: "#2C2C2E"
+
+                        SvgIcon {
+                            anchors.centerIn: parent
+                            name: "music-note"
+                            size: 18
+                            color: "#58FFFFFF"
+                            visible: appController.playingCoverUrl === ""
+                        }
+                    }
+
+                    Image {
+                        anchors.fill: parent
+                        source: appController.playingCoverUrl
+                        fillMode: Image.PreserveAspectCrop
+                        mipmap: true
+                        smooth: true
+                        sourceSize: Qt.size(96, 96)
+                        visible: appController.playingCoverUrl !== ""
+                    }
+                }
+
+                MultiEffect {
+                    anchors.fill: parent
+                    source: miniCoverSource
+                    maskEnabled: true
+                    maskSource: miniMask
+                }
+
+                Rectangle {
+                    anchors.fill: parent
+                    radius: 6
+                    color: "#70000000"
+                    opacity: (appController.hasActivePlayback && miniCoverMouse.containsMouse) ? 1.0 : 0.0
+                    Behavior on opacity { NumberAnimation { duration: 140 } }
+
+                    SvgIcon {
+                        anchors.centerIn: parent
+                        name: "expand"
+                        size: 16
+                        color: "#FFFFFF"
+                    }
+                }
+
+                Rectangle {
+                    anchors.fill: parent
+                    radius: 6
+                    color: "transparent"
+                    border.width: 1
+                    border.color: "#18FFFFFF"
+                }
+
+                MouseArea {
+                    id: miniCoverMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: appController.hasActivePlayback ? Qt.PointingHandCursor : Qt.ArrowCursor
+                    onClicked: {
+                        if (appController.hasActivePlayback) root.immersiveRequested()
+                    }
+                }
+            }
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 1
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 6
+
+                    Text {
+                        Layout.fillWidth: true
+                        text: appController.hasActivePlayback ? appController.playingTrackTitle : "未在播放"
+                        color: "#F5F5F7"
+                        font.pixelSize: 13
+                        font.weight: Font.Medium
+                        elide: Text.ElideRight
+
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: appController.hasActivePlayback ? Qt.PointingHandCursor : Qt.ArrowCursor
+                            onClicked: {
+                                if (appController.hasActivePlayback) root.immersiveRequested()
+                            }
+                        }
+                    }
+
+                    Item {
+                        visible: appController.hasActivePlayback && !root.ultraNarrow
+                        Layout.preferredWidth: 22
+                        Layout.preferredHeight: 22
+
+                        SvgIcon {
+                            anchors.centerIn: parent
+                            name: appController.playingTrackLoved ? "heart-filled" : "heart-outline"
+                            size: 14
+                            color: appController.playingTrackLoved ? "#FA4B66" : "#8E8E93"
+                        }
+
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: appController.toggleTrackLoved(appController.playingTrackId)
+                        }
+                    }
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    text: appController.hasActivePlayback
+                          ? (root.ultraNarrow
+                             ? appController.playingTrackArtist
+                             : (appController.playingTrackArtist + " — " + appController.playingAlbumTitle))
+                          : "选择一张专辑开始聆听"
+                    color: albumSubMouse.containsMouse && appController.hasActivePlayback ? "#C8C8CE" : "#8E8E93"
+                    font.pixelSize: 11
+                    elide: Text.ElideRight
+
+                    MouseArea {
+                        id: albumSubMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: appController.hasActivePlayback ? Qt.PointingHandCursor : Qt.ArrowCursor
+                        onClicked: appController.openPlayingAlbum()
+                    }
+                }
+            }
+        }
+
+        // Center: Strictly centered pure-white SVG transport controls
+        Row {
+            anchors.centerIn: parent
+            spacing: root.ultraNarrow ? 14 : 20
+
+            Item {
+                width: 28
+                height: 28
+                anchors.verticalCenter: parent.verticalCenter
+                opacity: (appController.canGoPrevious || appController.positionMs > 3000) ? 1.0 : 0.34
+                Behavior on opacity { NumberAnimation { duration: 140 } }
+
+                SvgIcon {
+                    anchors.centerIn: parent
+                    name: "prev"
+                    size: 18
+                    color: prevMouse.containsMouse ? "#FFFFFF" : "#D6D6DC"
+                }
+
+                MouseArea {
+                    id: prevMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    enabled: appController.hasActivePlayback
+                    cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                    onClicked: appController.previousTrack()
+                }
+            }
+
+            Rectangle {
+                width: 34
+                height: 34
+                radius: 17
+                anchors.verticalCenter: parent.verticalCenter
+                color: playMouse.containsMouse ? "#FFFFFF" : "#EBEBF0"
+                scale: playMouse.pressed ? 0.93 : 1.0
+                Behavior on scale { NumberAnimation { duration: 100 } }
+
+                SvgIcon {
+                    anchors.centerIn: parent
+                    anchors.horizontalCenterOffset: appController.isPlaying ? 0 : 1
+                    name: appController.isPlaying ? "pause" : "play"
+                    size: 16
+                    color: "#141416"
+                }
+
+                MouseArea {
+                    id: playMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: appController.togglePlayPause()
+                }
+            }
+
+            Item {
+                width: 28
+                height: 28
+                anchors.verticalCenter: parent.verticalCenter
+                opacity: appController.canGoNext ? 1.0 : 0.34
+                Behavior on opacity { NumberAnimation { duration: 140 } }
+
+                SvgIcon {
+                    anchors.centerIn: parent
+                    name: "next"
+                    size: 18
+                    color: nextMouse.containsMouse ? "#FFFFFF" : "#D6D6DC"
+                }
+
+                MouseArea {
+                    id: nextMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    enabled: appController.canGoNext
+                    cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                    onClicked: appController.nextTrack()
+                }
+            }
+        }
+
+        // Right: Quality micro-text + CreamButton tools (y: 11, melts down to 67px cleanly inside 86px dock)
+        Row {
+            anchors.right: parent.right
+            anchors.rightMargin: root.ultraNarrow ? 10 : 18
+            y: 11
+            spacing: root.ultraNarrow ? 2 : 6
+
+            Text {
+                visible: !root.compactMode && appController.playingQualityBadge !== ""
+                height: 32
+                verticalAlignment: Text.AlignVCenter
+                text: appController.playingQualityBadge
+                color: "#76767E"
+                font.pixelSize: 10
+                font.weight: Font.Medium
+                rightPadding: 6
+            }
+
+            CreamButton {
+                visible: appController.hasActivePlayback
+                iconName: "desktop-lyrics"
+                label: "桌面歌词"
+                iconSize: 16
+                active: appController.desktopLyricEnabled
+                hasBadgeDot: appController.desktopLyricEnabled
+                badgeColor: "#8CC4FF"
+                groupState: playerCreamGroup
+                onClicked: appController.desktopLyricEnabled = !appController.desktopLyricEnabled
+            }
+
+            CreamButton {
+                visible: appController.hasActivePlayback && appController.desktopLyricEnabled && appController.desktopLyricLocked
+                iconName: "unlock"
+                label: "解锁穿透"
+                iconSize: 15
+                iconColor: "#F5C451"
+                activeIconColor: "#F5C451"
+                groupState: playerCreamGroup
+                onClicked: appController.desktopLyricLocked = false
+            }
+
+            CreamButton {
+                visible: appController.hasActivePlayback
+                iconName: "expand"
+                label: "全屏歌词"
+                iconSize: 15
+                groupState: playerCreamGroup
+                onClicked: root.immersiveRequested()
+            }
+
+            CreamButton {
+                id: volBtn
+                iconName: root.volumeIconName
+                label: root.compactMode ? "调节音量" : (appController.isMuted ? "取消静音" : "静音")
+                iconSize: 16
+                active: volumePopup.visible
+                groupState: playerCreamGroup
+                onClicked: {
+                    if (root.compactMode) {
+                        if (volumePopup.visible) volumePopup.close()
+                        else volumePopup.open()
+                    } else {
+                        appController.toggleMute()
+                    }
+                }
+
+                // Compact-window floating volume popover
+                Popup {
+                    id: volumePopup
+                    x: Math.round((parent.width - width) / 2) - 44
+                    y: -height - 10
+                    width: 146
+                    height: 38
+                    padding: 0
+                    closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+
+                    background: Rectangle {
+                        radius: 10
+                        color: "#F51C1C20"
+                        border.width: 1
+                        border.color: "#26FFFFFF"
+                    }
+
+                    contentItem: RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 10
+                        anchors.rightMargin: 12
+                        spacing: 8
+
+                        Item {
+                            Layout.preferredWidth: 22
+                            Layout.preferredHeight: 22
+                            SvgIcon {
+                                anchors.centerIn: parent
+                                name: root.volumeIconName
+                                size: 15
+                                color: "#D6D6DC"
+                            }
+                            MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: appController.toggleMute()
+                            }
+                        }
+
+                        Item {
+                            Layout.fillWidth: true
+                            height: 18
+
+                            Rectangle {
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: parent.width
+                                height: popVolMouse.containsMouse || popVolMouse.pressed ? 5 : 3
+                                radius: height / 2
+                                color: "#26FFFFFF"
+
+                                Rectangle {
+                                    width: parent.width * (appController.isMuted ? 0 : appController.volume)
+                                    height: parent.height
+                                    radius: parent.radius
+                                    color: "#F2F2F7"
+                                }
+                            }
+
+                            MouseArea {
+                                id: popVolMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onPressed: function(mouse) {
+                                    appController.volume = Math.max(0, Math.min(1, mouse.x / width))
+                                }
+                                onPositionChanged: function(mouse) {
+                                    if (pressed) appController.volume = Math.max(0, Math.min(1, mouse.x / width))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Inline thin volume rail (wide mode only)
+            Item {
+                visible: !root.compactMode
+                width: 74
+                height: 32
+
+                Rectangle {
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: parent.width
+                    height: volMouse.containsMouse || volMouse.pressed ? 5 : 3
+                    radius: height / 2
+                    color: "#24FFFFFF"
+                    Behavior on height { NumberAnimation { duration: 120 } }
+
+                    Rectangle {
+                        width: parent.width * (appController.isMuted ? 0 : appController.volume)
+                        height: parent.height
+                        radius: parent.radius
+                        color: "#E5E5EA"
+                    }
+                }
+
+                MouseArea {
+                    id: volMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onPressed: function(mouse) {
+                        appController.volume = Math.max(0, Math.min(1, mouse.x / width))
+                    }
+                    onPositionChanged: function(mouse) {
+                        if (pressed) appController.volume = Math.max(0, Math.min(1, mouse.x / width))
+                    }
+                }
+            }
+        }
+    }
+
+    // Bottom Row (26px): Exact 10% left & right margins, central 80% full-span progress bar
+    Item {
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: 4
+        anchors.leftMargin: Math.round(root.width * 0.10)
+        anchors.rightMargin: Math.round(root.width * 0.10)
+        height: 26
+        z: 10
+
+        RowLayout {
+            anchors.fill: parent
+            spacing: 10
+
+            Text {
+                Layout.preferredWidth: 38
+                horizontalAlignment: Text.AlignRight
+                text: appController.formatTime(root.draggingSeek ? root.dragSeekMs : appController.positionMs)
+                color: "#8E8E93"
+                font.pixelSize: 11
+                font.features: ({ "tnum": 1 })
+            }
+
+            Item {
+                id: seekBar
+                Layout.fillWidth: true
+                height: 20
+
+                property real progressRatio: {
+                    if (appController.durationMs <= 0) return 0
+                    var cur = root.draggingSeek ? root.dragSeekMs : appController.positionMs
+                    return Math.max(0, Math.min(1, cur / appController.durationMs))
+                }
+
+                Rectangle {
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: parent.width
+                    height: seekMouse.containsMouse || root.draggingSeek ? 5 : 3
+                    radius: height / 2
+                    color: "#22FFFFFF"
+                    Behavior on height { NumberAnimation { duration: 120 } }
+
+                    Rectangle {
+                        width: parent.width * seekBar.progressRatio
+                        height: parent.height
+                        radius: parent.radius
+                        color: "#F2F2F7"
+                    }
+                }
+
+                MouseArea {
+                    id: seekMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onPressed: function(mouse) {
+                        if (appController.durationMs <= 0) return
+                        root.draggingSeek = true
+                        root.dragSeekMs = Math.max(0, Math.min(1, mouse.x / width)) * appController.durationMs
+                    }
+                    onPositionChanged: function(mouse) {
+                        if (!root.draggingSeek || appController.durationMs <= 0) return
+                        root.dragSeekMs = Math.max(0, Math.min(1, mouse.x / width)) * appController.durationMs
+                    }
+                    onReleased: {
+                        if (root.draggingSeek) {
+                            root.draggingSeek = false
+                            appController.seekMs(Math.round(root.dragSeekMs))
+                        }
+                    }
+                }
+            }
+
+            Text {
+                Layout.preferredWidth: 38
+                text: appController.formatTime(appController.durationMs)
+                color: "#8E8E93"
+                font.pixelSize: 11
+                font.features: ({ "tnum": 1 })
+            }
+        }
+    }
+}

@@ -1,0 +1,429 @@
+#include "audio/GaplessAudioEngine.h"
+#include "core/BookletScanner.h"
+#include "core/ColorExtractor.h"
+#include "core/LibraryDatabase.h"
+#include "core/LibraryScanner.h"
+#include "core/MetadataReader.h"
+#include "lyrics/LyricParser.h"
+#include "ui/AlbumListModel.h"
+#include "ui/LyricModel.h"
+
+#include <QCoreApplication>
+#include <QDir>
+#include <QEventLoop>
+#include <QFile>
+#include <QImage>
+#include <QPainter>
+#include <QSqlDatabase>
+#include <QSqlQuery>
+#include <QTemporaryDir>
+#include <QTimer>
+
+#include <cmath>
+#include <cstdint>
+#include <iostream>
+
+namespace {
+
+bool writeTestWav(const QString& path, double freqHz, double seconds, int sampleRate = 44100) {
+    const std::uint16_t channels = 2;
+    const std::uint16_t bitsPerSample = 16;
+    const std::uint32_t numFrames = static_cast<std::uint32_t>(sampleRate * seconds);
+    const std::uint32_t dataSize = numFrames * channels * (bitsPerSample / 8);
+    const std::uint32_t byteRate = sampleRate * channels * (bitsPerSample / 8);
+    const std::uint16_t blockAlign = channels * (bitsPerSample / 8);
+
+    QByteArray wav;
+    auto appendLE32 = [&wav](std::uint32_t v) {
+        char b[4] = {
+            static_cast<char>(v & 0xFF),
+            static_cast<char>((v >> 8) & 0xFF),
+            static_cast<char>((v >> 16) & 0xFF),
+            static_cast<char>((v >> 24) & 0xFF)
+        };
+        wav.append(b, 4);
+    };
+    auto appendLE16 = [&wav](std::uint16_t v) {
+        char b[2] = {
+            static_cast<char>(v & 0xFF),
+            static_cast<char>((v >> 8) & 0xFF)
+        };
+        wav.append(b, 2);
+    };
+
+    wav.append("RIFF", 4);
+    appendLE32(36 + dataSize);
+    wav.append("WAVE", 4);
+    wav.append("fmt ", 4);
+    appendLE32(16);
+    appendLE16(1); // PCM
+    appendLE16(channels);
+    appendLE32(static_cast<std::uint32_t>(sampleRate));
+    appendLE32(byteRate);
+    appendLE16(blockAlign);
+    appendLE16(bitsPerSample);
+    wav.append("data", 4);
+    appendLE32(dataSize);
+
+    for (std::uint32_t i = 0; i < numFrames; ++i) {
+        const double t = static_cast<double>(i) / sampleRate;
+        const auto sample = static_cast<std::int16_t>(std::sin(2.0 * 3.14159265358979 * freqHz * t) * 8000.0);
+        appendLE16(static_cast<std::uint16_t>(sample));
+        appendLE16(static_cast<std::uint16_t>(sample));
+    }
+
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly)) {
+        return false;
+    }
+    return f.write(wav) == wav.size();
+}
+
+bool writeDualToneCover(const QString& path, const QColor& leftColor, const QColor& rightColor, int size = 256) {
+    QImage img(size, size, QImage::Format_RGB32);
+    for (int y = 0; y < size; ++y) {
+        auto* row = reinterpret_cast<QRgb*>(img.scanLine(y));
+        for (int x = 0; x < size; ++x) {
+            const QColor& c = (x < size * 2 / 3) ? leftColor : rightColor;
+            // Subtle deterministic noise so compressed PNG exceeds 8 KB when needed
+            const int jitter = ((x * 37 + y * 17) % 15) - 7;
+            row[x] = qRgb(std::clamp(c.red() + jitter, 0, 255),
+                          std::clamp(c.green() + jitter, 0, 255),
+                          std::clamp(c.blue() + jitter, 0, 255));
+        }
+    }
+    return img.save(path, "PNG");
+}
+
+bool writeLargeFakeImage(const QString& path, std::uint8_t seed, int bytes = 12 * 1024) {
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly)) return false;
+    QByteArray data(bytes, static_cast<char>(seed));
+    data[0] = static_cast<char>(seed ^ 0x5A);
+    data[bytes - 1] = static_cast<char>(seed ^ 0xA5);
+    return f.write(data) == data.size();
+}
+
+#define CHECK(cond, msg)                                                      \
+    do {                                                                      \
+        if (!(cond)) {                                                        \
+            std::cerr << "[FAIL] " << msg << std::endl;                       \
+            return 1;                                                         \
+        }                                                                     \
+    } while (false)
+
+} // namespace
+
+int main(int argc, char* argv[]) {
+    QCoreApplication app(argc, argv);
+
+    QTemporaryDir tempDir;
+    CHECK(tempDir.isValid(), "Temporary directory creation failed");
+
+    const QString root = tempDir.path();
+    const QString album1Dir = root + QStringLiteral("/方大同/2007 - 未来");
+    const QString album2Dir = root + QStringLiteral("/苏打绿/2007 - 无与伦比的美丽");
+    QDir().mkpath(album1Dir);
+    QDir().mkpath(album2Dir);
+
+    CHECK(writeTestWav(album1Dir + QStringLiteral("/01 - Love Song.wav"), 440.0, 0.35), "Write track 1");
+    CHECK(writeTestWav(album1Dir + QStringLiteral("/02 - 够不够.wav"), 523.25, 0.35), "Write track 2");
+    CHECK(writeDualToneCover(album1Dir + QStringLiteral("/cover.png"), QColor("#D96B27"), QColor("#2A72C6")), "Write dual-tone cover 1");
+
+    CHECK(writeTestWav(album2Dir + QStringLiteral("/01 - 游乐.wav"), 392.0, 0.35), "Write track 3");
+    CHECK(writeDualToneCover(album2Dir + QStringLiteral("/cover.png"), QColor("#808080"), QColor("#505050")), "Write monochrome cover 2");
+
+    // 1. Metadata & V0.2 4-Color Palette Extraction
+    const auto meta = core::MetadataReader::read(album1Dir + QStringLiteral("/01 - Love Song.wav"));
+    CHECK(meta.title == QStringLiteral("Love Song"), "Track title fallback");
+    CHECK(meta.trackNumber == 1, "Track number fallback");
+    CHECK(meta.album == QStringLiteral("未来"), "Album name fallback");
+    CHECK(meta.artist == QStringLiteral("方大同"), "Artist fallback");
+    CHECK(meta.year == 2007, "Year fallback");
+    CHECK(meta.sampleRate == 44100 && meta.bitDepth == 16 && meta.durationMs >= 300, "WAV stream info");
+
+    const auto palette4 = core::ColorExtractor::extractFromImage(album1Dir + QStringLiteral("/cover.png"));
+    CHECK(palette4.accentHex.startsWith(QLatin1Char('#')) &&
+          palette4.secondaryHex.startsWith(QLatin1Char('#')) &&
+          palette4.highlightHex.startsWith(QLatin1Char('#')) &&
+          palette4.ambientHex.startsWith(QLatin1Char('#')),
+          "4-color palette extraction");
+    CHECK(palette4.accentHex != palette4.secondaryHex, "Dual-tone cover yields distinct accent and secondary hues");
+
+    const auto monoPalette = core::ColorExtractor::extractFromImage(album2Dir + QStringLiteral("/cover.png"));
+    CHECK(monoPalette.accentHex == QStringLiteral("#B4C0D0") && monoPalette.ambientHex == QStringLiteral("#1B2029"),
+          "Monochrome cover fallback palette");
+
+    // 2. V0.1 -> V0.2 Backward-Compatible SQLite Migration Test
+    const QString legacyDbPath = root + QStringLiteral("/legacy_v01.sqlite");
+    {
+        QSqlDatabase oldDb = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), QStringLiteral("legacy_seed_conn"));
+        oldDb.setDatabaseName(legacyDbPath);
+        CHECK(oldDb.open(), "Open synthetic V0.1 DB");
+        QSqlQuery q(oldDb);
+        CHECK(q.exec(QStringLiteral(R"(
+            CREATE TABLE albums (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                title TEXT NOT NULL,
+                artist TEXT NOT NULL,
+                year INTEGER DEFAULT 0,
+                folder_path TEXT NOT NULL UNIQUE,
+                cover_path TEXT DEFAULT '',
+                accent_color TEXT DEFAULT '#5A8AC6',
+                ambient_color TEXT DEFAULT '#182230',
+                is_favorite INTEGER DEFAULT 0,
+                source_type TEXT DEFAULT 'local',
+                track_count INTEGER DEFAULT 1,
+                total_duration_ms INTEGER DEFAULT 1000,
+                added_at INTEGER DEFAULT 0
+            );
+        )")), "Create V0.1 albums table");
+        CHECK(q.exec(QStringLiteral(R"(
+            CREATE TABLE tracks (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                album_id INTEGER NOT NULL,
+                disc_number INTEGER DEFAULT 1,
+                track_number INTEGER DEFAULT 1,
+                title TEXT NOT NULL,
+                artist TEXT NOT NULL,
+                file_path TEXT NOT NULL UNIQUE,
+                duration_ms INTEGER DEFAULT 1000,
+                sample_rate INTEGER DEFAULT 44100,
+                bit_depth INTEGER DEFAULT 16,
+                codec TEXT DEFAULT 'WAV',
+                is_loved INTEGER DEFAULT 0
+            );
+        )")), "Create V0.1 tracks table");
+        CHECK(q.exec(QStringLiteral("INSERT INTO albums (title, artist, folder_path) VALUES ('OldAlbum', 'OldArtist', '/old/path');")),
+              "Insert V0.1 album row");
+        CHECK(q.exec(QStringLiteral("INSERT INTO tracks (album_id, title, artist, file_path) VALUES (1, 'OldTrack', 'OldArtist', '/old/path/01.wav');")),
+              "Insert V0.1 track row");
+        oldDb.close();
+    }
+    QSqlDatabase::removeDatabase(QStringLiteral("legacy_seed_conn"));
+
+    {
+        core::LibraryDatabase migratedDb(legacyDbPath);
+        CHECK(migratedDb.initialize(), "Migrate V0.1 DB to V0.2 schema");
+        CHECK(migratedDb.updateAlbumPalette(1, palette4), "Update migrated album 4-color palette");
+        const auto migratedAlbum = migratedDb.loadAlbumById(1);
+        CHECK(migratedAlbum.secondaryColor == palette4.secondaryHex &&
+              migratedAlbum.highlightColor == palette4.highlightHex,
+              "Migrated palette persisted");
+
+        CHECK(migratedDb.setTrackLyricOffset(1, -300), "Set track lyric offset on migrated DB");
+        const auto migratedTracks = migratedDb.loadTracksForAlbum(1);
+        CHECK(migratedTracks.size() == 1 && migratedTracks[0].lyricOffsetMs == -300, "Lyric offset persisted");
+
+        core::UiPreferences prefs;
+        prefs.desktopLyricEnabled = true;
+        prefs.desktopLyricLocked = true;
+        prefs.desktopLyricX = 320;
+        prefs.desktopLyricY = 840;
+        prefs.desktopLyricWidth = 900;
+        prefs.desktopLyricFontSize = 30;
+        prefs.showTranslation = false;
+        prefs.showRomaji = true;
+        prefs.albumViewMode = QStringLiteral("grid");
+        CHECK(migratedDb.saveUiPreferences(prefs), "Save UI preferences");
+        const auto loadedPrefs = migratedDb.loadUiPreferences();
+        CHECK(loadedPrefs.desktopLyricEnabled && loadedPrefs.desktopLyricLocked &&
+              loadedPrefs.desktopLyricX == 320 && loadedPrefs.desktopLyricY == 840 &&
+              loadedPrefs.desktopLyricWidth == 900 && loadedPrefs.desktopLyricFontSize == 30 &&
+              !loadedPrefs.showTranslation && loadedPrefs.showRomaji &&
+              loadedPrefs.albumViewMode == QStringLiteral("grid"),
+              "Restore UI preferences including albumViewMode");
+    }
+
+    // 3. Database + Async LibraryScanner (4 colors saved)
+    core::LibraryDatabase db(root + QStringLiteral("/test_library.sqlite"));
+    CHECK(db.initialize(), "SQLite init");
+
+    core::LibraryScanner scanner(db, root + QStringLiteral("/covers"));
+    QEventLoop scanLoop;
+    int scannedAlbums = 0;
+    int scannedTracks = 0;
+    QObject::connect(&scanner, &core::LibraryScanner::scanFinished, &scanLoop, [&](int a, int t) {
+        scannedAlbums = a;
+        scannedTracks = t;
+        scanLoop.quit();
+    });
+    scanner.scanFolderAsync(root);
+    QTimer::singleShot(8000, &scanLoop, &QEventLoop::quit);
+    scanLoop.exec();
+
+    CHECK(scannedAlbums == 2 && scannedTracks == 3, "Scanner imported 2 albums and 3 tracks");
+    auto albums = db.loadAllAlbums();
+    CHECK(albums.size() == 2, "Loaded 2 albums from SQLite");
+    CHECK(!albums[0].secondaryColor.isEmpty() && !albums[0].highlightColor.isEmpty(),
+          "Scanner persisted 4-color palette");
+
+    // 4. Favorite album sorting + single-track love + playback snapshot
+    const auto secondAlbumId = albums[1].id;
+    CHECK(db.setAlbumFavorite(secondAlbumId, true), "Mark favorite album");
+
+    ui::AlbumListModel albumModel;
+    albumModel.setAlbums(db.loadAllAlbums());
+    CHECK(albumModel.rowCount() == 2, "AlbumListModel count");
+    CHECK(albumModel.data(albumModel.index(0), ui::AlbumListModel::IdRole).toLongLong() == secondAlbumId,
+          "Favorite album sorted first");
+
+    // V0.2.5 groupedAlbums checks (FavoriteFirst -> "偏爱" + year; ArtistAsc -> artist groups)
+    const auto favGroups = albumModel.groupedAlbums();
+    CHECK(favGroups.size() == 2, "FavoriteFirst splits favorite and year groups");
+    CHECK(favGroups[0].toMap().value(QStringLiteral("title")).toString() == QStringLiteral("偏爱"),
+          "First group in FavoriteFirst is 偏爱");
+    CHECK(favGroups[1].toMap().value(QStringLiteral("title")).toString() == QStringLiteral("2007"),
+          "Second group in FavoriteFirst is year 2007");
+
+    albumModel.setSortMode(static_cast<int>(core::AlbumSortMode::ArtistAsc));
+    const auto artistGroups = albumModel.groupedAlbums();
+    CHECK(artistGroups.size() == 2, "ArtistAsc groups by artist");
+    albumModel.setSortMode(static_cast<int>(core::AlbumSortMode::FavoriteFirst));
+
+    auto tracks = db.loadTracksForAlbum(albums[0].id);
+    CHECK(!tracks.isEmpty(), "Album tracks loaded");
+    CHECK(db.setTrackLoved(tracks[0].id, true), "Mark single track loved");
+    CHECK(db.loadTracksForAlbum(albums[0].id)[0].isLoved, "Loved flag persisted");
+
+    core::PlaybackSnapshot snap;
+    snap.albumId = albums[0].id;
+    snap.trackId = tracks[0].id;
+    snap.positionMs = 12345;
+    snap.volume = 0.72;
+    CHECK(db.savePlaybackSnapshot(snap), "Save playback snapshot");
+    const auto restored = db.loadPlaybackSnapshot();
+    CHECK(restored.albumId == snap.albumId && restored.trackId == snap.trackId && restored.positionMs == 12345,
+          "Restore playback snapshot");
+
+    // 5. LyricParser: Dual-language LRC + [offset:] + Multi-tag expansion + Interlude
+    const QString lrcSample = QStringLiteral(
+        "[ti:Test]\n"
+        "[offset:+500]\n"
+        "[00:10.50]夜空ノムコウ\n"
+        "[00:10.50]yozora no mukou\n"
+        "[00:10.50]夜空的彼端\n"
+        "[00:15.50][00:40.50]重复副歌\n"
+    );
+    const auto lrcDoc = lyrics::LyricParser::parseText(lrcSample, QStringLiteral("test.lrc"));
+    CHECK(lrcDoc.isSynced && lrcDoc.hasTranslation && lrcDoc.hasRomaji, "LRC dual-language + romaji flags");
+    CHECK(lrcDoc.lines.size() >= 4, "LRC includes intro interlude + expanded lines + mid interlude");
+    CHECK(lrcDoc.lines[0].isInterlude && lrcDoc.lines[0].startMs == 0, "Long intro interlude inserted");
+    CHECK(lrcDoc.lines[1].startMs == 10000, "[offset:+500] shifted 10500ms -> 10000ms");
+    CHECK(lrcDoc.lines[1].text == QStringLiteral("夜空ノムコウ") &&
+          lrcDoc.lines[1].romaji == QStringLiteral("yozora no mukou") &&
+          lrcDoc.lines[1].translation == QStringLiteral("夜空的彼端"),
+          "3-line same-timestamp merge (original + romaji + translation)");
+
+    // 6. LyricParser: Enhanced LRC word-by-word (<mm:ss.xx>)
+    const QString elrcSample = QStringLiteral(
+        "[00:01.00]<00:01.00>Love <00:01.50>Song <00:02.10>forever<00:02.80>\n"
+    );
+    const auto elrcDoc = lyrics::LyricParser::parseText(elrcSample, QStringLiteral("test.elrc"));
+    CHECK(elrcDoc.format == lyrics::LyricFormat::EnhancedLrc && elrcDoc.isWordByWord, "Enhanced LRC detected");
+    CHECK(elrcDoc.lines.size() == 1 && elrcDoc.lines[0].words.size() == 3, "Enhanced LRC parsed 3 timed words");
+    CHECK(elrcDoc.lines[0].words[0].startMs == 1000 && elrcDoc.lines[0].words[0].endMs == 1500, "Word 0 timing");
+    CHECK(elrcDoc.lines[0].words[2].startMs == 2100 && elrcDoc.lines[0].words[2].endMs == 2800, "Word 2 trailing end timing");
+
+    // 7. LyricParser: Apple Music TTML (word-by-word + head translations + transliterations + interlude)
+    const QString ttmlSample = QStringLiteral(R"(
+        <?xml version="1.0" encoding="UTF-8"?>
+        <tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata" xmlns:itunes="http://music.apple.com/lyric-ttml-internal">
+          <head>
+            <metadata>
+              <iTunesMetadata>
+                <translations>
+                  <translation xml:lang="zh-Hans">
+                    <text for="L1">你好世界</text>
+                  </translation>
+                </translations>
+                <transliterations>
+                  <transliteration xml:lang="ja-Latn">
+                    <text for="L1">konnichiwa sekai</text>
+                  </transliteration>
+                </transliterations>
+              </iTunesMetadata>
+            </metadata>
+          </head>
+          <body>
+            <div>
+              <p begin="00:02.000" end="00:04.500" itunes:key="L1">
+                <span begin="00:02.000" end="00:03.200">こんにちは</span> <span begin="00:03.200" end="00:04.500">世界</span>
+              </p>
+              <p begin="00:15.000" end="00:18.000" itunes:key="L2">
+                <span begin="00:15.000" end="00:18.000">再び</span>
+                <span ttm:role="x-translation">再次相遇</span>
+                <span ttm:role="x-roman">futatabi</span>
+              </p>
+            </div>
+          </body>
+        </tt>
+    )");
+    const auto ttmlDoc = lyrics::LyricParser::parseText(ttmlSample, QStringLiteral("song.ttml"));
+    CHECK(ttmlDoc.format == lyrics::LyricFormat::Ttml && ttmlDoc.isWordByWord && ttmlDoc.hasTranslation && ttmlDoc.hasRomaji,
+          "TTML format & feature flags");
+    CHECK(ttmlDoc.lines.size() == 3, "TTML inserted interlude between 4.5s and 15.0s");
+    CHECK(ttmlDoc.lines[0].words.size() == 2 && ttmlDoc.lines[0].translation == QStringLiteral("你好世界") &&
+          ttmlDoc.lines[0].romaji == QStringLiteral("konnichiwa sekai"),
+          "TTML line 1 words + head translation/romaji");
+    CHECK(ttmlDoc.lines[1].isInterlude, "TTML middle interlude line");
+    CHECK(ttmlDoc.lines[2].translation == QStringLiteral("再次相遇") && ttmlDoc.lines[2].romaji == QStringLiteral("futatabi"),
+          "TTML inline ttm:role translation & romaji");
+
+    // 8. LyricModel updates, offset shifting, and pre-built words list
+    ui::LyricModel lyricModel;
+    lyricModel.setDocument(ttmlDoc);
+    CHECK(lyricModel.rowCount() == 3 && lyricModel.isWordByWord(), "LyricModel populated");
+    lyricModel.updatePlaybackPosition(2500);
+    CHECK(lyricModel.activeLineIndex() == 0 && lyricModel.activeLineWords().size() == 2, "LyricModel active line 0 + words");
+    lyricModel.updatePlaybackPosition(9000);
+    CHECK(lyricModel.activeLineIndex() == 1 && lyricModel.activeLineIsInterlude(), "LyricModel interlude active");
+    lyricModel.setUserOffsetMs(6000); // effective = 9000 + 6000 = 15000 -> jumps to line 2
+    CHECK(lyricModel.activeLineIndex() == 2 && lyricModel.activeLineTranslation() == QStringLiteral("再次相遇"),
+          "LyricModel offset shifts active line");
+    CHECK(lyricModel.seekTargetForLine(2) == 9000, "LyricModel seekTargetForLine compensates user offset");
+
+    // 9. BookletScanner (subdirs, <8KB junk filter, fingerprint dedup, natural sort, sub-album protection)
+    const QString bkRoot = root + QStringLiteral("/BookletAlbum");
+    const QString bkScans = bkRoot + QStringLiteral("/Scans");
+    const QString bkSubAlbum = bkRoot + QStringLiteral("/BonusDisc");
+    QDir().mkpath(bkScans);
+    QDir().mkpath(bkSubAlbum);
+
+    const QString primaryCover = bkRoot + QStringLiteral("/cover.jpg");
+    CHECK(writeLargeFakeImage(primaryCover, 0x11, 140 * 1024), "Write primary cover");
+    CHECK(writeLargeFakeImage(bkScans + QStringLiteral("/cover_duplicate.jpg"), 0x11, 140 * 1024), "Write duplicate cover in Scans");
+    CHECK(writeLargeFakeImage(bkScans + QStringLiteral("/tiny_thumb.jpg"), 0x22, 2048), "Write <8KB junk thumbnail");
+    CHECK(writeLargeFakeImage(bkScans + QStringLiteral("/page10.jpg"), 0x33, 12 * 1024), "Write page10");
+    CHECK(writeLargeFakeImage(bkScans + QStringLiteral("/page2.jpg"), 0x44, 12 * 1024), "Write page2");
+    CHECK(writeLargeFakeImage(bkScans + QStringLiteral("/page1.jpg"), 0x55, 12 * 1024), "Write page1");
+    CHECK(writeTestWav(bkSubAlbum + QStringLiteral("/01 - Bonus.wav"), 440.0, 0.2), "Write sub-album audio");
+    CHECK(writeLargeFakeImage(bkSubAlbum + QStringLiteral("/bonus_cover.jpg"), 0x66, 12 * 1024), "Write sub-album cover");
+
+    const auto bookletPages = core::BookletScanner::scanAlbumBooklet(bkRoot, primaryCover);
+    CHECK(bookletPages.size() == 3, "BookletScanner returned exactly 3 valid unique pages");
+    CHECK(bookletPages[0].fileName == QStringLiteral("page1.jpg") &&
+          bookletPages[1].fileName == QStringLiteral("page2.jpg") &&
+          bookletPages[2].fileName == QStringLiteral("page10.jpg"),
+          "BookletScanner natural sort (page1 < page2 < page10) + dedup + sub-album skip");
+
+    // 10. GaplessAudioEngine V0.2: interpolated clock, mute, canGoPrevious/Next
+    audio::GaplessAudioEngine engine;
+    if (engine.initialize()) {
+        const auto album1Tracks = db.loadTracksForAlbum(
+            albums[0].artist == QStringLiteral("方大同") ? albums[0].id : albums[1].id
+        );
+        CHECK(engine.loadAlbumQueue(album1Tracks, 0, 120, false), "GaplessAudioEngine load queue");
+        CHECK(!engine.canGoPrevious() && engine.canGoNext(), "Track 0 navigation flags");
+        CHECK(engine.interpolatedPositionMs() >= 100, "Interpolated position clock ready");
+        engine.toggleMute();
+        CHECK(engine.isMuted(), "Engine mute toggle on");
+        engine.toggleMute();
+        CHECK(!engine.isMuted(), "Engine mute toggle off");
+        CHECK(engine.seekMs(200), "Engine seekMs");
+        engine.shutdown();
+    }
+
+    std::cout << "[PASS] All AlbumPlayer V0.2 core, lyrics, booklet, migration & audio checks passed!" << std::endl;
+    return 0;
+}

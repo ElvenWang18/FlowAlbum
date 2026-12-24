@@ -1,0 +1,661 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Dialogs
+import QtQuick.Layouts
+import QtQuick.Window
+import "components"
+
+Window {
+    id: mainWindow
+    width: 1240
+    height: 820
+    minimumWidth: 380
+    minimumHeight: 540
+    visible: true
+    title: "Album Player"
+    color: "#1B1C1F"
+    flags: Qt.Window | Qt.FramelessWindowHint
+
+    property bool nowPlayingOpen: false
+    property bool searchBarOpen: false
+
+    readonly property bool isMaximized: visibility === Window.Maximized
+
+    function toggleMaximize() {
+        if (isMaximized) showNormal()
+        else showMaximized()
+    }
+
+    onClosing: {
+        desktopLyricWindow.close()
+        Qt.quit()
+    }
+
+    FolderDialog {
+        id: folderDialog
+        title: "选择本地音乐专辑文件夹"
+        onAccepted: appController.importFolder(selectedFolder)
+    }
+
+    DesktopLyricWindow {
+        id: desktopLyricWindow
+    }
+
+    QtObject {
+        id: titleCreamGroup
+        property var meltedButton: null
+    }
+
+    // Main keyboard shortcut scope (automatically yields while typing in search input)
+    Item {
+        id: shortcutHost
+        anchors.fill: parent
+        focus: true
+
+        Keys.onPressed: function(event) {
+            if (searchStripInput.activeFocus) {
+                if (event.key === Qt.Key_Escape) {
+                    searchStripInput.focus = false
+                    mainWindow.searchBarOpen = false
+                    shortcutHost.forceActiveFocus()
+                    event.accepted = true
+                }
+                return
+            }
+
+            if (bookletLightbox.opened) {
+                return
+            }
+
+            if (event.key === Qt.Key_Escape) {
+                if (mainWindow.nowPlayingOpen) {
+                    mainWindow.nowPlayingOpen = false
+                    event.accepted = true
+                } else if (mainWindow.searchBarOpen) {
+                    mainWindow.searchBarOpen = false
+                    event.accepted = true
+                } else if (appController.hasSelectedAlbum) {
+                    appController.closeAlbum()
+                    event.accepted = true
+                }
+            } else if (event.key === Qt.Key_Space) {
+                appController.togglePlayPause()
+                event.accepted = true
+            } else if (event.key === Qt.Key_Left) {
+                if (event.modifiers & Qt.ControlModifier) appController.previousTrack()
+                else appController.seekRelativeMs(-5000)
+                event.accepted = true
+            } else if (event.key === Qt.Key_Right) {
+                if (event.modifiers & Qt.ControlModifier) appController.nextTrack()
+                else appController.seekRelativeMs(5000)
+                event.accepted = true
+            } else if (event.key === Qt.Key_M) {
+                appController.toggleMute()
+                event.accepted = true
+            } else if (event.key === Qt.Key_F || event.key === Qt.Key_L) {
+                if (appController.hasActivePlayback) {
+                    mainWindow.nowPlayingOpen = !mainWindow.nowPlayingOpen
+                    event.accepted = true
+                }
+            }
+        }
+
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 0
+
+            // =================================================================
+            // ULTRA-CLEAN FRAMELESS TITLEBAR (100% CreamButton SVG Icons)
+            // =================================================================
+            Rectangle {
+                id: titleBar
+                Layout.fillWidth: true
+                height: 52
+                color: "#161618"
+                z: 35
+
+                // Drag to move window, double-click to maximize/restore
+                MouseArea {
+                    anchors.fill: parent
+                    onPressed: mainWindow.startSystemMove()
+                    onDoubleClicked: mainWindow.toggleMaximize()
+                }
+
+                Rectangle {
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    height: 1
+                    color: "#14FFFFFF"
+                }
+
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: mainWindow.width < 460 ? 10 : 18
+                    anchors.rightMargin: 8
+                    spacing: mainWindow.width < 460 ? 4 : 8
+
+                    // Back icon button when inside AlbumDetailView
+                    CreamButton {
+                        visible: appController.hasSelectedAlbum
+                        Layout.alignment: Qt.AlignTop
+                        Layout.topMargin: 10
+                        iconName: "chevron-left"
+                        label: "返回专辑柜"
+                        iconSize: 16
+                        groupState: titleCreamGroup
+                        onClicked: appController.closeAlbum()
+                    }
+
+                    // Minimalist Title + subtle numeric count
+                    Text {
+                        visible: !appController.hasSelectedAlbum
+                        text: "专辑"
+                        color: "#F5F5F7"
+                        font.pixelSize: 16
+                        font.weight: Font.Bold
+                    }
+
+                    Text {
+                        visible: !appController.hasSelectedAlbum && albumModel.count > 0 && mainWindow.width >= 430
+                        text: albumModel.count
+                        color: "#6C6C74"
+                        font.pixelSize: 12
+                        font.features: ({ "tnum": 1 })
+                    }
+
+                    // Draggable spacer
+                    Item { Layout.fillWidth: true }
+
+                    // Subtle scan status text (only while actively scanning on wide windows)
+                    Text {
+                        visible: appController.isScanning && mainWindow.width >= 680
+                        text: appController.scanStatusText
+                        color: "#8E8E93"
+                        font.pixelSize: 11
+                        rightPadding: 6
+                    }
+
+                    // Pure Icon CreamButton Toolbar (top-locked at y = 10, melts smoothly downward on 1.5s hover)
+                    Row {
+                        Layout.alignment: Qt.AlignTop
+                        Layout.topMargin: 10
+                        spacing: mainWindow.width < 440 ? 2 : 4
+                        z: 20
+
+                        // View Mode: 3D CD Spine Shelf
+                        CreamButton {
+                            visible: !appController.hasSelectedAlbum
+                            iconName: "shelf"
+                            label: "书脊书架"
+                            iconSize: 15
+                            active: appController.albumViewMode === "shelf"
+                            groupState: titleCreamGroup
+                            onClicked: appController.albumViewMode = "shelf"
+                        }
+
+                        // View Mode: Flat Cover Grid
+                        CreamButton {
+                            visible: !appController.hasSelectedAlbum
+                            iconName: "grid"
+                            label: "平面封面"
+                            iconSize: 15
+                            active: appController.albumViewMode === "grid"
+                            groupState: titleCreamGroup
+                            onClicked: appController.albumViewMode = "grid"
+                        }
+
+                        // Favorites filter toggle
+                        CreamButton {
+                            visible: !appController.hasSelectedAlbum
+                            iconName: albumModel.favoritesOnly ? "star-filled" : "star-outline"
+                            label: "仅看偏爱"
+                            iconSize: 15
+                            active: albumModel.favoritesOnly
+                            iconColor: albumModel.favoritesOnly ? "#F5C451" : "#B8B8C0"
+                            activeIconColor: albumModel.favoritesOnly ? "#F5C451" : "#FFFFFF"
+                            hasBadgeDot: albumModel.favoritesOnly
+                            badgeColor: "#F5C451"
+                            groupState: titleCreamGroup
+                            onClicked: albumModel.favoritesOnly = !albumModel.favoritesOnly
+                        }
+
+                        // Sort mode popover trigger
+                        CreamButton {
+                            id: sortBtn
+                            visible: !appController.hasSelectedAlbum
+                            iconName: "sort"
+                            label: "排序方式"
+                            iconSize: 15
+                            active: sortPopup.visible
+                            hasBadgeDot: albumModel.sortMode !== 0
+                            badgeColor: "#8CC4FF"
+                            groupState: titleCreamGroup
+                            onClicked: sortPopup.visible ? sortPopup.close() : sortPopup.open()
+
+                            Popup {
+                                id: sortPopup
+                                x: Math.round((parent.width - width) / 2)
+                                y: parent.height + 6
+                                width: 156
+                                padding: 6
+                                closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+
+                                background: Rectangle {
+                                    radius: 10
+                                    color: "#F61C1C21"
+                                    border.width: 1
+                                    border.color: "#26FFFFFF"
+                                }
+
+                                contentItem: ColumnLayout {
+                                    spacing: 2
+                                    Repeater {
+                                        model: ["偏爱优先", "年份（新→旧）", "年份（旧→新）", "按歌手", "按名称"]
+                                        Rectangle {
+                                            required property int index
+                                            required property string modelData
+                                            Layout.fillWidth: true
+                                            height: 30
+                                            radius: 6
+                                            color: albumModel.sortMode === index
+                                                   ? "#22FFFFFF"
+                                                   : (sortItemM.containsMouse ? "#14FFFFFF" : "transparent")
+
+                                            Row {
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                anchors.left: parent.left
+                                                anchors.leftMargin: 10
+                                                spacing: 8
+                                                Rectangle {
+                                                    anchors.verticalCenter: parent.verticalCenter
+                                                    width: 5; height: 5; radius: 2.5
+                                                    color: "#8CC4FF"
+                                                    opacity: albumModel.sortMode === index ? 1.0 : 0.0
+                                                }
+                                                Text {
+                                                    anchors.verticalCenter: parent.verticalCenter
+                                                    text: modelData
+                                                    color: albumModel.sortMode === index ? "#FFFFFF" : "#C8C8CE"
+                                                    font.pixelSize: 12
+                                                }
+                                            }
+
+                                            MouseArea {
+                                                id: sortItemM; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                                onClicked: { albumModel.sortMode = index; sortPopup.close() }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Artist filter popover trigger
+                        CreamButton {
+                            id: artistBtn
+                            visible: !appController.hasSelectedAlbum && albumModel.artists.length > 0
+                            iconName: "filter"
+                            label: "按歌手筛选"
+                            iconSize: 15
+                            active: artistPopup.visible || albumModel.artistFilter !== ""
+                            hasBadgeDot: albumModel.artistFilter !== ""
+                            badgeColor: "#8CC4FF"
+                            groupState: titleCreamGroup
+                            onClicked: artistPopup.visible ? artistPopup.close() : artistPopup.open()
+
+                            Popup {
+                                id: artistPopup
+                                x: Math.max(-160, Math.round((parent.width - width) / 2))
+                                y: parent.height + 6
+                                width: 186
+                                padding: 6
+                                closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+
+                                background: Rectangle {
+                                    radius: 10
+                                    color: "#F61C1C21"
+                                    border.width: 1
+                                    border.color: "#26FFFFFF"
+                                }
+
+                                contentItem: ListView {
+                                    implicitHeight: Math.min(240, (albumModel.artists.length + 1) * 30)
+                                    clip: true
+                                    spacing: 2
+                                    model: ["全部歌手"].concat(albumModel.artists)
+                                    delegate: Rectangle {
+                                        required property int index
+                                        required property string modelData
+                                        readonly property bool selected: (index === 0 && albumModel.artistFilter === "") ||
+                                                                         (index > 0 && albumModel.artistFilter === modelData)
+                                        width: ListView.view.width
+                                        height: 28
+                                        radius: 6
+                                        color: selected ? "#22FFFFFF" : (artItemM.containsMouse ? "#14FFFFFF" : "transparent")
+                                        Text {
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            anchors.left: parent.left; anchors.leftMargin: 10
+                                            anchors.right: parent.right; anchors.rightMargin: 8
+                                            text: modelData
+                                            color: selected ? "#FFFFFF" : "#C8C8CE"
+                                            font.pixelSize: 12
+                                            elide: Text.ElideRight
+                                        }
+                                        MouseArea {
+                                            id: artItemM; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                            onClicked: {
+                                                albumModel.artistFilter = (index === 0) ? "" : modelData
+                                                artistPopup.close()
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Search toggle
+                        CreamButton {
+                            visible: !appController.hasSelectedAlbum
+                            iconName: "search"
+                            label: "搜索专辑"
+                            iconSize: 15
+                            active: mainWindow.searchBarOpen || albumModel.searchQuery !== ""
+                            hasBadgeDot: albumModel.searchQuery !== ""
+                            badgeColor: "#8CC4FF"
+                            groupState: titleCreamGroup
+                            onClicked: {
+                                mainWindow.searchBarOpen = !mainWindow.searchBarOpen
+                                if (mainWindow.searchBarOpen) searchStripInput.forceActiveFocus()
+                            }
+                        }
+
+                        // Import local album folder
+                        CreamButton {
+                            iconName: "folder-plus"
+                            label: "导入目录"
+                            iconSize: 15
+                            groupState: titleCreamGroup
+                            onClicked: folderDialog.open()
+                        }
+                    }
+
+                    // Hairline divider before window controls
+                    Rectangle {
+                        width: 1
+                        height: 16
+                        color: "#18FFFFFF"
+                    }
+
+                    // Frameless Window Controls (Min / Max-Restore / Close)
+                    Row {
+                        spacing: 2
+
+                        Rectangle {
+                            width: 30; height: 30; radius: 7
+                            color: minM.containsMouse ? "#1EFFFFFF" : "transparent"
+                            SvgIcon { anchors.centerIn: parent; name: "win-min"; size: 14; color: "#C8C8CE" }
+                            MouseArea { id: minM; anchors.fill: parent; hoverEnabled: true; onClicked: mainWindow.showMinimized() }
+                        }
+
+                        Rectangle {
+                            width: 30; height: 30; radius: 7
+                            color: maxM.containsMouse ? "#1EFFFFFF" : "transparent"
+                            SvgIcon {
+                                anchors.centerIn: parent
+                                name: mainWindow.isMaximized ? "win-restore" : "win-max"
+                                size: 13
+                                color: "#C8C8CE"
+                            }
+                            MouseArea { id: maxM; anchors.fill: parent; hoverEnabled: true; onClicked: mainWindow.toggleMaximize() }
+                        }
+
+                        Rectangle {
+                            width: 30; height: 30; radius: 7
+                            color: clsM.containsMouse ? "#D93848" : "transparent"
+                            SvgIcon { anchors.centerIn: parent; name: "win-close"; size: 13; color: clsM.containsMouse ? "#FFFFFF" : "#C8C8CE" }
+                            MouseArea { id: clsM; anchors.fill: parent; hoverEnabled: true; onClicked: mainWindow.close() }
+                        }
+                    }
+                }
+            }
+
+            // Sleek Collapsible Search Strip (appears on clicking Search icon)
+            Rectangle {
+                visible: mainWindow.searchBarOpen && !appController.hasSelectedAlbum
+                Layout.fillWidth: true
+                height: 40
+                color: "#18191D"
+                z: 25
+
+                Rectangle {
+                    anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
+                    height: 1; color: "#14FFFFFF"
+                }
+
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 20
+                    anchors.rightMargin: 16
+                    spacing: 8
+
+                    SvgIcon { name: "search"; size: 14; color: "#76767E" }
+
+                    TextInput {
+                        id: searchStripInput
+                        Layout.fillWidth: true
+                        verticalAlignment: TextInput.AlignVCenter
+                        color: "#F5F5F7"
+                        font.pixelSize: 13
+                        clip: true
+                        text: albumModel.searchQuery
+                        onTextEdited: albumModel.searchQuery = text
+
+                        Text {
+                            anchors.fill: parent
+                            verticalAlignment: TextInput.AlignVCenter
+                            text: "搜索专辑、歌手或年份..."
+                            color: "#6C6C72"
+                            font.pixelSize: 12
+                            visible: searchStripInput.text === ""
+                        }
+                    }
+
+                    Item {
+                        width: 24; height: 24
+                        SvgIcon { anchors.centerIn: parent; name: "win-close"; size: 12; color: "#8E8E93" }
+                        MouseArea {
+                            anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                albumModel.searchQuery = ""
+                                mainWindow.searchBarOpen = false
+                            }
+                        }
+                    }
+                }
+            }
+
+            // =================================================================
+            // MAIN CONTENT STAGE (Pure Charcoal #1B1C1F + Integrated Bottom Bar)
+            // =================================================================
+            Item {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+
+                Rectangle {
+                    anchors.fill: parent
+                    color: "#1B1C1F"
+                }
+
+                // Empty Library Welcome State
+                ColumnLayout {
+                    anchors.centerIn: parent
+                    anchors.verticalCenterOffset: -42
+                    width: Math.min(parent.width - 48, 380)
+                    spacing: 14
+                    visible: !appController.hasSelectedAlbum && albumModel.count === 0 && !appController.isScanning
+
+                    SvgIcon {
+                        Layout.alignment: Qt.AlignHCenter
+                        name: "shelf"
+                        size: 42
+                        color: "#52FFFFFF"
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+                        horizontalAlignment: Text.AlignHCenter
+                        text: "唱片柜还是空的"
+                        color: "#F2F2F7"
+                        font.pixelSize: 18
+                        font.weight: Font.DemiBold
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+                        horizontalAlignment: Text.AlignHCenter
+                        text: "导入本地无损专辑目录，按整张唱片安静聆听"
+                        color: "#8E8E93"
+                        font.pixelSize: 12
+                        wrapMode: Text.Wrap
+                    }
+
+                    Rectangle {
+                        Layout.alignment: Qt.AlignHCenter
+                        Layout.topMargin: 6
+                        width: 156
+                        height: 38
+                        radius: 8
+                        color: emptyImportMouse.containsMouse ? "#FFFFFF" : "#EBEBF0"
+
+                        Row {
+                            anchors.centerIn: parent
+                            spacing: 7
+                            SvgIcon { anchors.verticalCenter: parent.verticalCenter; name: "folder-plus"; size: 15; color: "#141416" }
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: "导入音乐目录"
+                                color: "#141416"
+                                font.pixelSize: 13
+                                font.weight: Font.DemiBold
+                            }
+                        }
+
+                        MouseArea {
+                            id: emptyImportMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: folderDialog.open()
+                        }
+                    }
+                }
+
+                // Grouped 3D Physical CD Spine Bookshelf <-> Apple Music Flat Cover Grid
+                AlbumShelfView {
+                    anchors.fill: parent
+                    visible: !appController.hasSelectedAlbum && albumModel.count > 0
+                    viewMode: appController.albumViewMode
+                    groups: albumModel.groupedAlbums
+                    onAlbumOpened: function(id) { appController.openAlbum(id) }
+                    onAlbumPlayRequested: function(id) { appController.playAlbumFromStart(id) }
+                    onAlbumFavoriteToggled: function(id) { appController.toggleAlbumFavorite(id) }
+                }
+
+                // Responsive Album Detail View
+                AlbumDetailView {
+                    anchors.fill: parent
+                    visible: appController.hasSelectedAlbum
+                    onBackRequested: appController.closeAlbum()
+                    onOpenBookletRequested: bookletLightbox.open(appController.selectedBookletPages, 0)
+                }
+
+                // Full-width Seamless Integrated Bottom PlayerBar
+                PlayerBar {
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    z: 20
+
+                    onImmersiveRequested: {
+                        if (appController.hasActivePlayback) {
+                            mainWindow.nowPlayingOpen = true
+                        }
+                    }
+                }
+            }
+        }
+
+        // Fullscreen Immersive Lyrics Hall
+        NowPlayingOverlay {
+            id: nowPlayingOverlay
+            anchors.fill: parent
+            hostWindow: mainWindow
+            z: 50
+            opened: mainWindow.nowPlayingOpen
+            onCloseRequested: mainWindow.nowPlayingOpen = false
+            onOpenBookletRequested: bookletLightbox.open(appController.playingBookletPages, 0)
+        }
+
+        // Cinema Booklet Lightbox
+        BookletLightbox {
+            id: bookletLightbox
+            anchors.fill: parent
+            z: 70
+        }
+
+        // =====================================================================
+        // 8-DIRECTION FRAMELESS WINDOW RESIZE HANDLES
+        // =====================================================================
+        Item {
+            anchors.fill: parent
+            visible: !mainWindow.isMaximized
+            z: 100
+
+            MouseArea {
+                anchors.top: parent.top; anchors.left: parent.left; anchors.right: parent.right
+                anchors.leftMargin: 10; anchors.rightMargin: 10; height: 5
+                cursorShape: Qt.SizeVerCursor
+                onPressed: mainWindow.startSystemResize(Qt.TopEdge)
+            }
+            MouseArea {
+                anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
+                anchors.leftMargin: 10; anchors.rightMargin: 10; height: 5
+                cursorShape: Qt.SizeVerCursor
+                onPressed: mainWindow.startSystemResize(Qt.BottomEdge)
+            }
+            MouseArea {
+                anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
+                anchors.topMargin: 10; anchors.bottomMargin: 10; width: 5
+                cursorShape: Qt.SizeHorCursor
+                onPressed: mainWindow.startSystemResize(Qt.LeftEdge)
+            }
+            MouseArea {
+                anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom
+                anchors.topMargin: 10; anchors.bottomMargin: 10; width: 5
+                cursorShape: Qt.SizeHorCursor
+                onPressed: mainWindow.startSystemResize(Qt.RightEdge)
+            }
+            MouseArea {
+                anchors.top: parent.top; anchors.left: parent.left; width: 10; height: 10
+                cursorShape: Qt.SizeFDiagCursor
+                onPressed: mainWindow.startSystemResize(Qt.TopEdge | Qt.LeftEdge)
+            }
+            MouseArea {
+                anchors.top: parent.top; anchors.right: parent.right; width: 10; height: 10
+                cursorShape: Qt.SizeBDiagCursor
+                onPressed: mainWindow.startSystemResize(Qt.TopEdge | Qt.RightEdge)
+            }
+            MouseArea {
+                anchors.bottom: parent.bottom; anchors.left: parent.left; width: 10; height: 10
+                cursorShape: Qt.SizeBDiagCursor
+                onPressed: mainWindow.startSystemResize(Qt.BottomEdge | Qt.LeftEdge)
+            }
+            MouseArea {
+                anchors.bottom: parent.bottom; anchors.right: parent.right; width: 10; height: 10
+                cursorShape: Qt.SizeFDiagCursor
+                onPressed: mainWindow.startSystemResize(Qt.BottomEdge | Qt.RightEdge)
+            }
+        }
+    }
+}
