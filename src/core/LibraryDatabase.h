@@ -38,6 +38,9 @@ public:
     UiPreferences loadUiPreferences() const;
     bool saveUiPreferences(const UiPreferences& prefs);
 
+    QString loadRawState(const QString& key) const;
+    bool saveRawState(const QString& key, const QString& value);
+
 private:
     bool ensureColumnExists(QSqlDatabase& db,
                             const QString& table,

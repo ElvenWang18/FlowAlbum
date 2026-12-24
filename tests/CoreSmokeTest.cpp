@@ -1,3 +1,4 @@
+#include "audio/BiquadEq.h"
 #include "audio/GaplessAudioEngine.h"
 #include "core/BookletScanner.h"
 #include "core/ColorExtractor.h"
@@ -6,7 +7,10 @@
 #include "core/MetadataReader.h"
 #include "lyrics/LyricParser.h"
 #include "ui/AlbumListModel.h"
+#include "ui/EqController.h"
 #include "ui/LyricModel.h"
+
+#include <vector>
 
 #include <QCoreApplication>
 #include <QDir>
@@ -424,6 +428,70 @@ int main(int argc, char* argv[]) {
         engine.shutdown();
     }
 
-    std::cout << "[PASS] All AlbumPlayer V0.2 core, lyrics, booklet, migration & audio checks passed!" << std::endl;
+    // 11. Self-developed RBJ Biquad 10-band GEQ / PEQ DSP math verification
+    {
+        constexpr double kSr = 48000.0;
+        constexpr std::uint32_t kFrames = 4800; // 100 ms sine wave
+        auto measureGainDb = [&](audio::BiquadEq& eq, double testFreqHz) -> double {
+            std::vector<float> buf(kFrames * 2, 0.0f);
+            double inSq = 0.0;
+            for (std::uint32_t i = 0; i < kFrames; ++i) {
+                const float s = static_cast<float>(0.25 * std::sin(2.0 * 3.14159265358979 * testFreqHz * i / kSr));
+                buf[i * 2] = s;
+                buf[i * 2 + 1] = s;
+                if (i >= kFrames / 2) inSq += static_cast<double>(s) * s;
+            }
+            eq.resetFilterMemory();
+            eq.process(buf.data(), kFrames, 2);
+            double outSq = 0.0;
+            for (std::uint32_t i = kFrames / 2; i < kFrames; ++i) {
+                outSq += static_cast<double>(buf[i * 2]) * buf[i * 2];
+            }
+            return 10.0 * std::log10(outSq / std::max(inSq, 1e-12));
+        };
+
+        audio::BiquadEq eq(kSr);
+        audio::EqState st;
+        st.enabled = true;
+        st.mode = audio::EqMode::Graphic10;
+        st.geqGainsDb[5] = 6.0; // Index 5 = 1000 Hz -> +6.0 dB
+        eq.applyState(st);
+
+        const double gainAt1k = measureGainDb(eq, 1000.0);
+        const double gainAt100 = measureGainDb(eq, 100.0);
+        CHECK(std::abs(gainAt1k - 6.0) < 0.25, "Biquad 1kHz +6dB peaking gain accurate");
+        CHECK(std::abs(gainAt100) < 0.35, "Biquad 100Hz remains near 0dB");
+
+        const auto curve = audio::BiquadEq::computeMagnitudeCurveDb(st, kSr, 128);
+        CHECK(curve.size() == 128, "Magnitude curve size 128");
+
+        // AutoEQ text parser verification
+        const QString autoEqSample = QStringLiteral(
+            "Preamp: -4.2 dB\n"
+            "Filter 1: ON PK Fc 105 Hz Gain -2.3 dB Q 0.71\n"
+            "Filter 2: ON LSC Fc 80 Hz Gain +3.5 dB Q 0.70\n"
+            "Filter 3: OFF HSC Fc 9000 Hz Gain -1.5 dB Q 1.00\n"
+        );
+        double parsedPreamp = 0.0;
+        QVector<audio::PeqBandConfig> parsedBands;
+        CHECK(audio::BiquadEq::parseAutoEqText(autoEqSample, parsedPreamp, parsedBands), "AutoEQ parse succeeded");
+        CHECK(std::abs(parsedPreamp - (-4.2)) < 0.01 && parsedBands.size() == 3, "AutoEQ preamp & 3 bands");
+        CHECK(parsedBands[1].type == audio::FilterType::LowShelf && !parsedBands[2].enabled, "AutoEQ shelf & OFF flag");
+
+        // EqController persistence round-trip via SQLite
+        audio::GaplessAudioEngine eqEngine;
+        ui::EqController eqCtrl(eqEngine);
+        eqCtrl.initialize(&db);
+        CHECK(eqCtrl.importAutoEqText(autoEqSample, QStringLiteral("TestHeadphone")), "EqController import & save");
+        eqCtrl.saveNow();
+
+        ui::EqController eqCtrlReloaded(eqEngine);
+        eqCtrlReloaded.initialize(&db);
+        CHECK(eqCtrlReloaded.enabled() && eqCtrlReloaded.mode() == QStringLiteral("peq") &&
+              eqCtrlReloaded.activePreset() == QStringLiteral("TestHeadphone"),
+              "EqController persisted & restored from SQLite");
+    }
+
+    std::cout << "[PASS] All AlbumPlayer V0.3 EQ & core checks passed!" << std::endl;
     return 0;
 }

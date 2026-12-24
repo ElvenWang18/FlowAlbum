@@ -74,6 +74,7 @@ AppController::AppController(QObject* parent)
 }
 
 AppController::~AppController() {
+    m_eqController.saveNow();
     saveSessionNow();
     m_audioEngine.shutdown();
 }
@@ -91,6 +92,8 @@ bool AppController::initialize(const QString& dataDirOverride) {
 
     m_uiPrefs = m_db->loadUiPreferences();
     emit uiPreferencesChanged();
+
+    m_eqController.initialize(m_db.get());
 
     m_scanner = std::make_unique<core::LibraryScanner>(
         *m_db,

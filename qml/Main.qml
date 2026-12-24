@@ -18,6 +18,7 @@ Window {
 
     property bool nowPlayingOpen: false
     property bool searchBarOpen: false
+    property bool eqPanelOpen: false
 
     readonly property bool isMaximized: visibility === Window.Maximized
 
@@ -68,7 +69,10 @@ Window {
             }
 
             if (event.key === Qt.Key_Escape) {
-                if (mainWindow.nowPlayingOpen) {
+                if (mainWindow.eqPanelOpen) {
+                    mainWindow.eqPanelOpen = false
+                    event.accepted = true
+                } else if (mainWindow.nowPlayingOpen) {
                     mainWindow.nowPlayingOpen = false
                     event.accepted = true
                 } else if (mainWindow.searchBarOpen) {
@@ -91,6 +95,9 @@ Window {
                 event.accepted = true
             } else if (event.key === Qt.Key_M) {
                 appController.toggleMute()
+                event.accepted = true
+            } else if (event.key === Qt.Key_E) {
+                mainWindow.eqPanelOpen = !mainWindow.eqPanelOpen
                 event.accepted = true
             } else if (event.key === Qt.Key_F || event.key === Qt.Key_L) {
                 if (appController.hasActivePlayback) {
@@ -582,8 +589,18 @@ Window {
                             mainWindow.nowPlayingOpen = true
                         }
                     }
+                    onEqRequested: mainWindow.eqPanelOpen = !mainWindow.eqPanelOpen
                 }
             }
+        }
+
+        // Minimalist Biquad 10-band GEQ / PEQ Panel
+        EqPanel {
+            id: eqPanel
+            anchors.fill: parent
+            z: 65
+            opened: mainWindow.eqPanelOpen
+            onCloseRequested: mainWindow.eqPanelOpen = false
         }
 
         // Fullscreen Immersive Lyrics Hall

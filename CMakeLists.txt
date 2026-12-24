@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(AlbumPlayer VERSION 0.2.5 LANGUAGES CXX)
+project(AlbumPlayer VERSION 0.3.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -33,6 +33,8 @@ qt_add_executable(AlbumPlayer
     src/core/LibraryDatabase.cpp
     src/core/LibraryScanner.h
     src/core/LibraryScanner.cpp
+    src/audio/BiquadEq.h
+    src/audio/BiquadEq.cpp
     src/audio/GaplessAudioEngine.h
     src/audio/GaplessAudioEngine.cpp
     src/lyrics/LyricTypes.h
@@ -49,6 +51,8 @@ qt_add_executable(AlbumPlayer
     src/ui/TrackListModel.cpp
     src/ui/LyricModel.h
     src/ui/LyricModel.cpp
+    src/ui/EqController.h
+    src/ui/EqController.cpp
     src/ui/WindowHelper.h
     src/ui/WindowHelper.cpp
     src/ui/AppController.h
@@ -125,6 +129,7 @@ qt_add_qml_module(AlbumPlayer
         qml/components/NowPlayingOverlay.qml
         qml/components/DesktopLyricWindow.qml
         qml/components/BookletLightbox.qml
+        qml/components/EqPanel.qml
 )
 
 target_include_directories(AlbumPlayer PRIVATE
@@ -165,6 +170,8 @@ add_executable(AlbumPlayerTests
     src/core/LibraryDatabase.cpp
     src/core/LibraryScanner.h
     src/core/LibraryScanner.cpp
+    src/audio/BiquadEq.h
+    src/audio/BiquadEq.cpp
     src/audio/GaplessAudioEngine.h
     src/audio/GaplessAudioEngine.cpp
     src/lyrics/LyricTypes.h
@@ -174,6 +181,8 @@ add_executable(AlbumPlayerTests
     src/ui/AlbumListModel.cpp
     src/ui/LyricModel.h
     src/ui/LyricModel.cpp
+    src/ui/EqController.h
+    src/ui/EqController.cpp
 )
 target_include_directories(AlbumPlayerTests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src

@@ -7,6 +7,7 @@ Rectangle {
     id: root
 
     signal immersiveRequested()
+    signal eqRequested()
 
     height: 86
     color: "#F2161619"
@@ -298,6 +299,17 @@ Rectangle {
                 font.pixelSize: 10
                 font.weight: Font.Medium
                 rightPadding: 6
+            }
+
+            CreamButton {
+                iconName: "tune"
+                label: "均衡器"
+                iconSize: 15
+                active: eqController.enabled
+                hasBadgeDot: eqController.enabled
+                badgeColor: appController.playingAccentColor
+                groupState: playerCreamGroup
+                onClicked: root.eqRequested()
             }
 
             CreamButton {

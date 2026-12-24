@@ -40,6 +40,7 @@ int main(int argc, char* argv[]) {
     engine.rootContext()->setContextProperty(QStringLiteral("albumModel"), controller.albumModel());
     engine.rootContext()->setContextProperty(QStringLiteral("trackModel"), controller.trackModel());
     engine.rootContext()->setContextProperty(QStringLiteral("lyricModel"), controller.lyricModel());
+    engine.rootContext()->setContextProperty(QStringLiteral("eqController"), controller.eqController());
     engine.rootContext()->setContextProperty(QStringLiteral("windowHelper"), controller.windowHelper());
 
     QObject::connect(

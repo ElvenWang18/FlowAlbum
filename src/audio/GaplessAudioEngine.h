@@ -1,5 +1,6 @@
 #pragma once
 
+#include "audio/BiquadEq.h"
 #include "core/Types.h"
 
 #include <QObject>
@@ -53,6 +54,8 @@ public:
     void setMuted(bool muted);
     bool isMuted() const { return m_muted.load(std::memory_order_relaxed); }
     void toggleMute();
+
+    void applyEqState(const EqState& state);
 
     bool isPlaying() const { return m_isPlaying.load(std::memory_order_acquire); }
     int currentTrackIndex() const { return m_currentIndex.load(std::memory_order_acquire); }
@@ -132,6 +135,7 @@ private:
     // Audio-thread-only DSP state (touched exclusively inside audio callback or while stopped)
     float m_declickGain = 0.0f;
     float m_smoothedGain = 0.614f; // 0.85^3
+    BiquadEq m_eq{static_cast<double>(kOutputSampleRate)};
 
     ClockAnchor m_clockAnchor;
     mutable std::atomic<std::int64_t> m_lastMonotonicMs{0};

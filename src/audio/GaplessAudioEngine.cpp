@@ -292,6 +292,10 @@ void GaplessAudioEngine::toggleMute() {
     m_muted.store(!current, std::memory_order_relaxed);
 }
 
+void GaplessAudioEngine::applyEqState(const EqState& state) {
+    m_eq.applyState(state);
+}
+
 bool GaplessAudioEngine::canGoPrevious() const {
     return m_currentIndex.load(std::memory_order_acquire) > 0;
 }
@@ -437,7 +441,10 @@ void GaplessAudioEngine::processDsp(float* frames,
                                     std::uint32_t frameCount,
                                     std::uint32_t channels,
                                     FadeState state) {
-    // V0.3 Hook: 10-band GEQ / Parametric EQ (Biquad cascade) will run right here per output route.
+    // 1. Lock-free RBJ Biquad 10-band GEQ / Parametric EQ cascade
+    m_eq.process(frames, frameCount, channels);
+
+    // 2. Per-sample smoothed perceptual cubic volume + de-click ramp
     const bool muted = m_muted.load(std::memory_order_relaxed);
     const float vol = m_volume.load(std::memory_order_relaxed);
     // Perceptual cubic taper (x^3) gives natural dB resolution across the entire slider range

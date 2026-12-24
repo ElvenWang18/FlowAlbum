@@ -502,4 +502,27 @@ bool LibraryDatabase::saveUiPreferences(const UiPreferences& prefs) {
     return q.exec();
 }
 
+QString LibraryDatabase::loadRawState(const QString& key) const {
+    QMutexLocker locker(&m_mutex);
+    QSqlQuery q(database());
+    q.prepare(QStringLiteral("SELECT value FROM playback_state WHERE key = :key"));
+    q.bindValue(QStringLiteral(":key"), key);
+    if (q.exec() && q.next()) {
+        return q.value(0).toString();
+    }
+    return {};
+}
+
+bool LibraryDatabase::saveRawState(const QString& key, const QString& value) {
+    QMutexLocker locker(&m_mutex);
+    QSqlQuery q(database());
+    q.prepare(QStringLiteral(R"(
+        INSERT INTO playback_state (key, value) VALUES (:key, :val)
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value
+    )"));
+    q.bindValue(QStringLiteral(":key"), key);
+    q.bindValue(QStringLiteral(":val"), value);
+    return q.exec();
+}
+
 } // namespace core
