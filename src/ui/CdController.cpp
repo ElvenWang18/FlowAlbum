@@ -179,8 +179,7 @@ QString CdController::coverUrl() const {
     if (m_metadata.coverPath.isEmpty()) {
         return {};
     }
-    // Append lightweight fragment rev so Qt Quick Image reloads if user replaces custom cover file at same path
-    return QUrl::fromLocalFile(m_metadata.coverPath).toString() + QStringLiteral("?v=%1").arg(m_coverRev);
+    return QUrl::fromLocalFile(m_metadata.coverPath).toString();
 }
 
 QString CdController::metaText() const {
