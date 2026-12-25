@@ -254,7 +254,7 @@ Item {
     readonly property real discDiameter: currentCoverSize * 0.915
 
     // Temporarily resting physical case state on the bookshelf while its disc plays in the deck:
-    // stands subtly proud (-7px lifted, slightly turned forward 9 deg, gently elevated scale)
+    // stands subtly proud vertically (-7px lifted) WITHOUT twisting into neighbors or breaking z-order!
     readonly property bool restingOutOnShelf: root.isCurrentlyPlaying && !root.isGrid && !root.shelfExpanded && !root.introForceFront && !root.ejecting
     property real restingProgress: restingOutOnShelf ? 1.0 : 0.0
     Behavior on restingProgress {
@@ -264,16 +264,18 @@ Item {
     // In shelf mode, expanded width reserves space for 44% peeking disc (~76px)
     width: isGrid ? gridCoverSize : Math.round(52 + openProgress * 226)
     height: isGrid ? (gridCoverSize + 46) : shelfCoverSize
+    // Strictly preserve natural left-to-right bookshelf painter's order unless hovered/ejecting
+    // so a playing album NEVER overlaps or buries the spine immediately to its right!
     z: (shelfExpanded || gridHoveredDebounced || ejecting)
        ? 500
-       : (isCurrentlyPlaying ? (220 + itemIndex) : (isGrid ? 10 : (10 + itemIndex)))
+       : (isGrid ? 10 : (10 + itemIndex))
 
     // Depth-of-field recession for the immediate right neighbor when a flat grid card peeks its disc
     readonly property real neighborDimFactor: (isGrid && isRightNeighborOfHovered && !gridHoveredDebounced) ? 1.0 : 0.0
     opacity: root.heroHidden
              ? 0.0
              : Math.max(0.0, introOpacity * (1.0 - ejectProgress) * (1.0 - neighborDimFactor * 0.38))
-    scale: (1.0 - neighborDimFactor * 0.025) * (1.0 + restingProgress * 0.028)
+    scale: 1.0 - neighborDimFactor * 0.025
     Behavior on opacity { NumberAnimation { duration: root.heroHidden ? 70 : 220; easing.type: Easing.OutCubic } }
     Behavior on scale { NumberAnimation { duration: 280; easing.type: Easing.OutCubic } }
 
@@ -452,7 +454,7 @@ Item {
                 origin.x: 0
                 origin.y: coverLeaf.height / 2
                 axis { x: 0; y: 1; z: 0 }
-                angle: Math.max(0.0, (1.0 - root.openProgress) * 72.0 - root.restingProgress * 9.0)
+                angle: Math.max(0.0, (1.0 - root.openProgress) * 72.0)
             }
 
             RoundedCoverArt {
