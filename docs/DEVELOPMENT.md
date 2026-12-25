@@ -13,8 +13,8 @@
 
 | 组件 | 安装路径 / 版本 | 说明 |
 | :--- | :--- | :--- |
-| Qt 6 SDK | `D:\Qt\6.8.3\mingw_64` | 含 `Core`, `Gui`, `Qml`, `Quick`, `QuickControls2`, `Sql`, `Concurrent`, `Network`, `Svg`, `ShaderTools` |
-| C++ 编译器 | `D:\Qt\Tools\mingw1310_64\bin\g++.exe` | GCC 13.1.0 (posix-seh-msvcrt)，启用 `-std=c++20` |
+| Qt 6 SDK | `<QT_ROOT>\6.8.3\mingw_64` | 含 `Core`, `Gui`, `Qml`, `Quick`, `QuickControls2`, `Sql`, `Concurrent`, `Network`, `Svg`, `ShaderTools` |
+| C++ 编译器 | `<QT_ROOT>\Tools\mingw1310_64\bin\g++.exe` | GCC 13.1.0 (posix-seh-msvcrt)，启用 `-std=c++20` |
 | 构建系统 | `cmake` + `ninja` | 通过根目录 `CMakePresets.json` 自动绑定工具链 |
 | 音频后端 | `third_party/miniaudio/miniaudio.h` | 单头文件原生直连 Windows WASAPI，内建 FLAC/WAV/MP3 解码与重采样 |
 
@@ -22,8 +22,8 @@
 
 ```powershell
 # 1. 临时将配套工具链置于当前会话 PATH 首位
-$env:PATH = "D:\Qt\Tools\mingw1310_64\bin;D:\Qt\6.8.3\mingw_64\bin;" + $env:PATH
-Set-Location e:\project_game_study\album-player
+$env:PATH = "<QT_ROOT>\Tools\mingw1310_64\bin;<QT_ROOT>\6.8.3\mingw_64\bin;" + $env:PATH
+Set-Location <REPO_ROOT>
 
 # 2. 配置并编译 Release（支持 mingw-release / mingw-debug）
 cmake --preset mingw-release

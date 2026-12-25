@@ -1,5 +1,10 @@
 # FlowAlbum Windows One-Click Installer Packaging Script
-# Usage: pwsh -File scripts/package_installer.ps1
+# Usage: pwsh -File scripts/package_installer.ps1 [-QtDir "C:\Qt\6.8.3\mingw_64"] [-MinGwBin "C:\Qt\Tools\mingw1310_64\bin"]
+
+param(
+    [string]$QtDir = $env:QT6_DIR,
+    [string]$MinGwBin = $env:MINGW_BIN
+)
 
 $ErrorActionPreference = "Stop"
 
@@ -8,8 +13,31 @@ $buildDir = Join-Path $repoRoot "build\mingw-release"
 $stageDir = Join-Path $repoRoot "build\dist_stage\FlowAlbum"
 $issPath  = Join-Path $repoRoot "installer\FlowAlbum.iss"
 
-# 1. Ensure Qt 6.8.3 MinGW toolchain is first on PATH
-$env:PATH = "D:\Qt\Tools\mingw1310_64\bin;D:\Qt\6.8.3\mingw_64\bin;" + $env:PATH
+# Auto-discover Qt 6 MinGW & GCC toolchain if not explicitly supplied via parameters / env vars
+if (-not $QtDir) {
+    $QtDir = @(
+        "C:\Qt\6.8.3\mingw_64",
+        "D:\Qt\6.8.3\mingw_64"
+    ) + (Get-ChildItem -Path "C:\Qt\6.*\mingw_64", "D:\Qt\6.*\mingw_64" -Directory -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | ForEach-Object { $_.FullName }) |
+        Where-Object { $_ -and (Test-Path (Join-Path $_ "bin\windeployqt.exe")) } |
+        Select-Object -First 1
+}
+if (-not $MinGwBin) {
+    $MinGwBin = @(
+        "C:\Qt\Tools\mingw1310_64\bin",
+        "D:\Qt\Tools\mingw1310_64\bin"
+    ) + (Get-ChildItem -Path "C:\Qt\Tools\mingw*\bin", "D:\Qt\Tools\mingw*\bin" -Directory -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | ForEach-Object { $_.FullName }) |
+        Where-Object { $_ -and (Test-Path (Join-Path $_ "g++.exe")) } |
+        Select-Object -First 1
+}
+
+if ($MinGwBin -and (Test-Path $MinGwBin)) {
+    $env:PATH = "$MinGwBin;" + $env:PATH
+}
+if ($QtDir -and (Test-Path (Join-Path $QtDir "bin"))) {
+    $env:PATH = "$(Join-Path $QtDir 'bin');" + $env:PATH
+    $env:CMAKE_PREFIX_PATH = $QtDir
+}
 
 Push-Location $repoRoot
 try {
@@ -23,13 +51,15 @@ try {
 
     windeployqt --release --qmldir qml --no-translations --no-system-d3d-compiler (Join-Path $stageDir "FlowAlbum.exe")
 
-    foreach ($dll in @("libgcc_s_seh-1.dll", "libstdc++-6.dll", "libwinpthread-1.dll")) {
-        $src = Join-Path "D:\Qt\Tools\mingw1310_64\bin" $dll
-        if ((Test-Path $src) -and !(Test-Path (Join-Path $stageDir $dll))) {
-            Copy-Item $src -Destination $stageDir
+    if ($MinGwBin) {
+        foreach ($dll in @("libgcc_s_seh-1.dll", "libstdc++-6.dll", "libwinpthread-1.dll")) {
+            $src = Join-Path $MinGwBin $dll
+            if ((Test-Path $src) -and !(Test-Path (Join-Path $stageDir $dll))) {
+                Copy-Item $src -Destination $stageDir
+            }
         }
     }
-    # Bundle in-process FFmpeg 9.1 audio-only runtime DLLs (universal format decoding, zero CLI spawn)
+    # Bundle in-process FFmpeg audio-only runtime DLLs (universal format decoding, zero CLI spawn)
     foreach ($pattern in @("avcodec-*.dll", "avformat-*.dll", "swresample-*.dll", "avutil-*.dll")) {
         Get-ChildItem (Join-Path $buildDir $pattern) -ErrorAction SilentlyContinue | ForEach-Object {
             Copy-Item $_.FullName -Destination $stageDir -Force
