@@ -1,7 +1,7 @@
 # FlowAlbum · 开发文档（Development Guide）
 
-> **当前版本**：`v0.3.8-audio-router`  
-> **技术栈**：C++20 · Qt 6.8.3（QML / Qt Quick / QtSvg / ShaderTools / Sql / Network / Concurrent）· `miniaudio`（Windows WASAPI Shared / Exclusive 双路由）· SQLite · GLSL 440
+> **当前版本**：`v0.4.0-cd`  
+> **技术栈**：C++20 · Qt 6.8.3（QML / Qt Quick / QtSvg / ShaderTools / Sql / Network / Concurrent）· `miniaudio`（Windows WASAPI Shared / Exclusive 双路由）· Win32 原生 CDDA IOCTL · SQLite · GLSL 440
 
 本文档面向后续持续迭代（V0.3 专业双模式 EQ 与双人独立输出、V0.4 实体 CD 直放与无损抓轨）及 C++20 / Qt 6 学习参考，系统记录本项目的环境搭建、目录架构、核心模块原理、构建测试流程与关键工程约定。
 
@@ -114,7 +114,11 @@ album-player/
 - **V0.3 双路独立 DSP 与多设备 WASAPI 路由（已落地）**：
   - `src/audio/BiquadEq.h/.cpp`：纯 C++20 RBJ 二阶 IIR 级联均衡器（Direct Form II Transposed），三缓冲无锁系数切换，支持 10 段 GEQ、最多 16 段参数化 PEQ、128 点实时对数频响曲线计算与 AutoEQ 文本导入。
   - `src/audio/SpscRingBuffer.h`：32768 帧（~682 ms）无锁单生产者单消费者环形缓冲，在主设备 A 解码并施加 De-click 后、施加通道 A EQ/音量之前分流纯净 PCM 给副设备 B。
-  - **WASAPI 独占与双人同步**：单路支持 `ma_share_mode_exclusive`（不支持或被占用时自动优雅回退 `ma_share_mode_shared` 并回报提示）；双人同时输出时通道 A 与通道 B 各自运行独立 `BiquadEq` 与独立感知音量，副路带 `0~250 ms` 延迟补偿与时钟漂移自动稳压保护。
+- **V0.4 实体 CD 光驱闭环与抽碟弧形选曲（已落地）**：
+  - `src/cd/CdDriveReader.h/.cpp` & `CdDriveMonitor.h/.cpp`：自包含 Win32 WDK ABI 控制码（无需管理员权限直开 `\\.\G:`）、`WM_DEVICECHANGE` 热插拔监测、Enhanced CD `11400` 扇区修正、标准 `libdiscid` 804B MusicBrainz DiscID、2352B `IOCTL_CDROM_RAW_READ` 与 `IOCTL_STORAGE_EJECT_MEDIA` 弹仓。
+  - `src/audio/IAudioTrackSource.h` & `src/cd/CdDriveScheduler.h/.cpp` & `CdTrackSource.h/.cpp`：单光驱独占调度 + 播放水线 `< 2000ms` 优先仲裁 + `ISectorTap` 边听边抓扇区实时分流；预读线程 + `PcmResampler44to48` + `SpscStereoRingBuffer<262144>`（~5.46s）无缝接入 `GaplessAudioEngine`（原生享受 0ms 跨轨、De-click、60fps 歌词、双路 EQ 与双人输出）。
+  - `src/cd/CdMetadataLookup.h/.cpp` & `CdRipper.h/.cpp`：MusicBrainz 多 Release 智能匹配 + Cover Art Archive 3 级回退下载 + 本地 `<discId>.json` 编辑记忆；一键整碟抓轨 / 边听边抓，经 `ffmpeg` stdin 管道无损封装 FLAC / ALAC (`.m4a`, UTF-8 标签 + 内嵌封面) 或纯 C++ 原生 WAV (`LIST/INFO`) 并自动扫描入库 SQLite。
+  - `OpticalDiscArt.qml` / `CdSpineItem.qml` / `AlbumDetailView.qml` / `CdMetadataEditor.qml`：双层解耦反光金属光盘、4 阶段插碟入盒与逆向弹仓动效、Hover 右侧探出 44% 半碟、点击抽碟 + `-58°~+58°` 极坐标弧形滚轮选曲（光盘 `-7°/首` 跟手微转绝不播放自转，3 点钟焦点 `+18px` 突出）及冷门碟多版本/标签拖拽编辑浮层。
 
 ### 3.2 多格式歌词引擎与四级异步检索（`src/lyrics/`）
 - **解析覆盖**：`LyricParser` 支持 UTF-8/UTF-16/系统编码自动解码；解析标准 `.lrc`（含 `[offset:]`、多时间戳展开、同时间戳双语与罗马音智能合并）、增强逐字 `.elrc`（`<mm:ss.xx>`）以及 Apple Music `.ttml`（`QXmlStreamReader` 解析逐字 `<span>`、`<iTunesMetadata>` 的翻译/罗马音与 `ttm:role="x-translation"/"x-roman"`）；长前奏/长间奏自动插入 `isInterlude` 呼吸占位行。

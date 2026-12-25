@@ -6,6 +6,7 @@
 #include "lyrics/LyricService.h"
 #include "ui/AlbumListModel.h"
 #include "ui/AudioOutputController.h"
+#include "ui/CdController.h"
 #include "ui/EqController.h"
 #include "ui/LyricModel.h"
 #include "ui/TrackListModel.h"
@@ -31,14 +32,16 @@ class AppController : public QObject {
     Q_PROPERTY(LyricModel* lyricModel READ lyricModel CONSTANT)
     Q_PROPERTY(EqController* eqController READ eqController CONSTANT)
     Q_PROPERTY(AudioOutputController* audioOutputController READ audioOutputController CONSTANT)
+    Q_PROPERTY(CdController* cdController READ cdController CONSTANT)
     Q_PROPERTY(WindowHelper* windowHelper READ windowHelper CONSTANT)
 
     // Library & scan state
     Q_PROPERTY(bool isScanning READ isScanning NOTIFY scanStateChanged)
     Q_PROPERTY(QString scanStatusText READ scanStatusText NOTIFY scanStateChanged)
 
-    // Selected album (detail view)
+    // Selected album (detail view — unified for both local albums and physical Audio CD)
     Q_PROPERTY(bool hasSelectedAlbum READ hasSelectedAlbum NOTIFY selectedAlbumChanged)
+    Q_PROPERTY(bool isViewingPhysicalCd READ isViewingPhysicalCd NOTIFY selectedAlbumChanged)
     Q_PROPERTY(qint64 selectedAlbumId READ selectedAlbumId NOTIFY selectedAlbumChanged)
     Q_PROPERTY(QString selectedAlbumTitle READ selectedAlbumTitle NOTIFY selectedAlbumChanged)
     Q_PROPERTY(QString selectedAlbumArtist READ selectedAlbumArtist NOTIFY selectedAlbumChanged)
@@ -47,6 +50,7 @@ class AppController : public QObject {
     Q_PROPERTY(bool selectedAlbumFavorite READ selectedAlbumFavorite NOTIFY selectedAlbumChanged)
     Q_PROPERTY(QString selectedAlbumMetaText READ selectedAlbumMetaText NOTIFY selectedAlbumChanged)
     Q_PROPERTY(bool selectedAlbumHasMultipleDiscs READ selectedAlbumHasMultipleDiscs NOTIFY selectedAlbumChanged)
+    Q_PROPERTY(QVariantList selectedDiscNumbers READ selectedDiscNumbers NOTIFY selectedAlbumChanged)
 
     // Browsing theme (isolated for AlbumDetailView to prevent cross-album color bleed)
     Q_PROPERTY(QString selectedAccentColor READ selectedAccentColor NOTIFY selectedThemeChanged)
@@ -62,6 +66,7 @@ class AppController : public QObject {
 
     // Active playback state
     Q_PROPERTY(bool hasActivePlayback READ hasActivePlayback NOTIFY playbackInfoChanged)
+    Q_PROPERTY(bool isPlayingPhysicalCd READ isPlayingPhysicalCd NOTIFY playbackInfoChanged)
     Q_PROPERTY(bool isPlaying READ isPlaying NOTIFY playbackStateChanged)
     Q_PROPERTY(qint64 playingAlbumId READ playingAlbumId NOTIFY playbackInfoChanged)
     Q_PROPERTY(qint64 playingTrackId READ playingTrackId NOTIFY playbackInfoChanged)
@@ -98,6 +103,7 @@ class AppController : public QObject {
     Q_PROPERTY(bool showTranslation READ showTranslation WRITE setShowTranslation NOTIFY uiPreferencesChanged)
     Q_PROPERTY(bool showRomaji READ showRomaji WRITE setShowRomaji NOTIFY uiPreferencesChanged)
     Q_PROPERTY(QString albumViewMode READ albumViewMode WRITE setAlbumViewMode NOTIFY uiPreferencesChanged)
+    Q_PROPERTY(QString detailTrackLayout READ detailTrackLayout WRITE setDetailTrackLayout NOTIFY uiPreferencesChanged)
     Q_PROPERTY(QString themeId READ themeId WRITE setThemeId NOTIFY uiPreferencesChanged)
 
 public:
@@ -111,20 +117,23 @@ public:
     LyricModel* lyricModel() { return &m_lyricModel; }
     EqController* eqController() { return &m_eqController; }
     AudioOutputController* audioOutputController() { return &m_audioOutputController; }
+    CdController* cdController() { return &m_cdController; }
     WindowHelper* windowHelper() { return &m_windowHelper; }
 
     bool isScanning() const { return m_isScanning; }
     QString scanStatusText() const { return m_scanStatusText; }
 
-    bool hasSelectedAlbum() const { return m_selectedAlbum.id > 0; }
-    qint64 selectedAlbumId() const { return static_cast<qint64>(m_selectedAlbum.id); }
-    QString selectedAlbumTitle() const { return m_selectedAlbum.title; }
-    QString selectedAlbumArtist() const { return m_selectedAlbum.artist; }
-    int selectedAlbumYear() const { return m_selectedAlbum.year; }
+    bool hasSelectedAlbum() const { return m_isViewingPhysicalCd || m_selectedAlbum.id > 0; }
+    bool isViewingPhysicalCd() const { return m_isViewingPhysicalCd; }
+    qint64 selectedAlbumId() const { return m_isViewingPhysicalCd ? CdController::kVirtualCdAlbumId : static_cast<qint64>(m_selectedAlbum.id); }
+    QString selectedAlbumTitle() const;
+    QString selectedAlbumArtist() const;
+    int selectedAlbumYear() const;
     QString selectedAlbumCoverUrl() const;
-    bool selectedAlbumFavorite() const { return m_selectedAlbum.isFavorite; }
+    bool selectedAlbumFavorite() const { return !m_isViewingPhysicalCd && m_selectedAlbum.isFavorite; }
     QString selectedAlbumMetaText() const;
-    bool selectedAlbumHasMultipleDiscs() const { return m_selectedHasMultipleDiscs; }
+    bool selectedAlbumHasMultipleDiscs() const { return !m_isViewingPhysicalCd && m_selectedHasMultipleDiscs; }
+    QVariantList selectedDiscNumbers() const { return m_selectedDiscNumbers; }
 
     QString selectedAccentColor() const;
     QString selectedSecondaryColor() const;
@@ -136,7 +145,8 @@ public:
     QVariantList playingBookletPages() const { return m_playingBookletPages; }
     int playingBookletCount() const { return static_cast<int>(m_playingBookletPages.size()); }
 
-    bool hasActivePlayback() const { return m_playingTrack.id > 0; }
+    bool hasActivePlayback() const { return m_playingTrack.id != 0; }
+    bool isPlayingPhysicalCd() const { return m_isPlayingPhysicalCd; }
     bool isPlaying() const { return m_audioEngine.isPlaying(); }
     qint64 playingAlbumId() const { return static_cast<qint64>(m_playingAlbum.id); }
     qint64 playingTrackId() const { return static_cast<qint64>(m_playingTrack.id); }
@@ -175,6 +185,8 @@ public:
     void setShowRomaji(bool show);
     QString albumViewMode() const { return m_uiPrefs.albumViewMode; }
     void setAlbumViewMode(const QString& mode);
+    QString detailTrackLayout() const { return m_uiPrefs.detailTrackLayout; }
+    void setDetailTrackLayout(const QString& layout);
     QString themeId() const { return m_uiPrefs.themeId; }
     void setThemeId(const QString& themeId);
 
@@ -183,11 +195,14 @@ public:
     Q_INVOKABLE void rescanLibrary();
 
     Q_INVOKABLE void openAlbum(qint64 albumId);
+    Q_INVOKABLE void openPhysicalCd();
     Q_INVOKABLE void closeAlbum();
     Q_INVOKABLE void openPlayingAlbum();
 
     Q_INVOKABLE void playAlbumFromStart(qint64 albumId);
     Q_INVOKABLE void playAlbumAtTrack(qint64 albumId, int trackIndex);
+    Q_INVOKABLE void playPhysicalCdFromStart();
+    Q_INVOKABLE void playPhysicalCdAtTrack(int trackIndex);
     Q_INVOKABLE void togglePlayPause();
     Q_INVOKABLE void nextTrack();
     Q_INVOKABLE void previousTrack();
@@ -243,12 +258,16 @@ private:
     LyricModel m_lyricModel;
     EqController m_eqController{m_audioEngine, this};
     AudioOutputController m_audioOutputController{m_audioEngine, this};
+    CdController m_cdController{m_audioEngine, this};
     WindowHelper m_windowHelper;
 
     core::AlbumInfo m_selectedAlbum;
+    bool m_isViewingPhysicalCd = false;
     bool m_selectedHasMultipleDiscs = false;
+    QVariantList m_selectedDiscNumbers;
     core::AlbumInfo m_playingAlbum;
     core::TrackInfo m_playingTrack;
+    bool m_isPlayingPhysicalCd = false;
     core::UiPreferences m_uiPrefs;
 
     QVariantList m_selectedBookletPages;

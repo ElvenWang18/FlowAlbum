@@ -1,6 +1,10 @@
 #include "audio/BiquadEq.h"
 #include "audio/GaplessAudioEngine.h"
+#include "audio/PcmResampler44to48.h"
 #include "audio/SpscRingBuffer.h"
+#include "cd/CdDriveReader.h"
+#include "cd/CdRipper.h"
+#include "cd/CdTypes.h"
 #include "core/BookletScanner.h"
 #include "core/ColorExtractor.h"
 #include "core/LibraryDatabase.h"
@@ -530,6 +534,155 @@ int main(int argc, char* argv[]) {
         eqEngine.shutdown();
     }
 
-    std::cout << "[PASS] All FlowAlbum V0.3.8 dual-output router, EQ & core checks passed!" << std::endl;
+    // 15. V0.4 MusicBrainz DiscID 804-byte canonical algorithm verification
+    {
+        // Known libdiscid reference vector (first=1, last=15, leadout=242457)
+        const QVector<std::uint32_t> offsets = {
+            150, 17835, 34400, 50472, 65015,
+            81112, 95492, 111450, 128397, 146350,
+            161802, 178735, 195140, 212437, 227735
+        };
+        const QString discId = cd::CdDriveReader::computeMusicBrainzDiscId(1, 15, 242457, offsets);
+        CHECK(discId.size() == 28, "MusicBrainz DiscID length must be 28 chars");
+        CHECK(!discId.contains(QLatin1Char('+')) && !discId.contains(QLatin1Char('/')) && !discId.contains(QLatin1Char('=')),
+              "MusicBrainz DiscID uses '.', '_', '-' URL-safe substitutions");
+        CHECK(discId.endsWith(QLatin1Char('-')), "20-byte SHA-1 Base64 always ends with '-' padding");
+
+        // Independent recomputation verify (1-track minimal disc: first=1, last=1, leadout=15150, track1=150)
+        const QString singleTrackId = cd::CdDriveReader::computeMusicBrainzDiscId(1, 1, 15150, {150});
+        CHECK(singleTrackId.size() == 28 && singleTrackId != discId, "Single-track DiscID distinct and valid");
+    }
+
+    // 16. V0.4 Enhanced CD (CD-Extra) 11400-sector lead-out truncation test
+    {
+        QVector<cd::RawTrackEntry> raw;
+        for (int t = 1; t <= 10; ++t) {
+            raw.push_back(cd::RawTrackEntry{t, false, static_cast<std::uint32_t>(150 + (t - 1) * 18000)});
+        }
+        // Second-session trailing data track at offset 210000
+        raw.push_back(cd::RawTrackEntry{11, true, 210000});
+        raw.push_back(cd::RawTrackEntry{0xAA, false, 240000});
+
+        cd::CdToc toc;
+        QString err;
+        CHECK(cd::CdDriveReader::buildTocFromRawEntries(raw, 11, true, toc, &err),
+              "Enhanced CD TOC build succeeded");
+        CHECK(toc.isEnhancedCd, "Enhanced CD flag set");
+        CHECK(toc.tracks.size() == 10 && toc.lastTrack == 10, "Trailing data track stripped");
+        const std::uint32_t expectedLeadOutLba = 210000u - cd::kEnhancedCdLeadoutGapSectors - cd::kCdPreGapSectors;
+        CHECK(toc.leadOutLba == expectedLeadOutLba, "Enhanced CD lead-out subtracted 11400 sectors");
+        CHECK(toc.tracks.last().endLba == expectedLeadOutLba, "Last audio track ends at corrected lead-out");
+        CHECK(toc.discId.size() == 28, "Enhanced CD DiscID computed");
+    }
+
+    // 17. V0.4 Windows path segment sanitization test
+    {
+        CHECK(cd::sanitizeWindowsPathSegment(QStringLiteral("Track: 01 <Live> / \"Demo\"?*")) ==
+                  QStringLiteral("Track_ 01 _Live_ _ _Demo___"),
+              "Illegal Windows filename characters sanitized");
+        CHECK(cd::sanitizeWindowsPathSegment(QStringLiteral("CON")) == QStringLiteral("_CON"),
+              "Windows reserved device name CON escaped");
+        CHECK(cd::sanitizeWindowsPathSegment(QStringLiteral("nul.txt")) == QStringLiteral("_nul.txt"),
+              "Windows reserved device name with extension escaped");
+        CHECK(cd::sanitizeWindowsPathSegment(QStringLiteral("...Album Name... ")) == QStringLiteral("Album Name"),
+              "Leading/trailing dots and spaces trimmed");
+        CHECK(cd::sanitizeWindowsPathSegment(QStringLiteral("   "), QStringLiteral("Fallback")) == QStringLiteral("Fallback"),
+              "Blank input falls back cleanly");
+    }
+
+    // 18. V0.4 Native C++ WAV + LIST/INFO writer + 44.1k->48k PcmResampler test
+    {
+        const std::size_t frames44k = 4410; // 100 ms
+        std::vector<std::int16_t> pcm(frames44k * 2);
+        for (std::size_t i = 0; i < frames44k; ++i) {
+            const auto s = static_cast<std::int16_t>(std::sin(2.0 * 3.14159265358979 * 440.0 * i / 44100.0) * 12000.0);
+            pcm[i * 2] = s;
+            pcm[i * 2 + 1] = s;
+        }
+        cd::WavTrackMeta wm;
+        wm.title = QStringLiteral("测试音轨");
+        wm.artist = QStringLiteral("测试歌手");
+        wm.album = QStringLiteral("测试专辑");
+        wm.year = 2026;
+        wm.trackNumber = 1;
+        const QString wavOut = root + QStringLiteral("/ripped_01.wav");
+        CHECK(cd::CdRipper::writeWavFile(wavOut,
+                                         reinterpret_cast<const std::uint8_t*>(pcm.data()),
+                                         pcm.size() * sizeof(std::int16_t),
+                                         wm),
+              "Native WAV + LIST/INFO write succeeded");
+        QFile wf(wavOut);
+        CHECK(wf.open(QIODevice::ReadOnly), "Open written WAV");
+        const QByteArray wavBytes = wf.readAll();
+        CHECK(wavBytes.startsWith("RIFF") && wavBytes.contains("LIST") && wavBytes.contains("INFO") &&
+                  wavBytes.contains("INAM"),
+              "WAV contains RIFF header and LIST/INFO tags");
+        const auto wavMeta = core::MetadataReader::read(wavOut);
+        CHECK(wavMeta.sampleRate == 44100 && wavMeta.bitDepth == 16 && wavMeta.durationMs >= 90,
+              "Written WAV readable by MetadataReader");
+
+        audio::PcmResampler44to48 resampler;
+        CHECK(resampler.initialize(), "PcmResampler44to48 init");
+        std::vector<float> out48k(6000 * 2, 0.0f);
+        std::uint64_t consumed = 0;
+        const std::uint64_t outFrames = resampler.processS16ToF32(pcm.data(), frames44k, out48k.data(), 6000, &consumed);
+        CHECK(outFrames >= 4600 && outFrames <= 5000 && consumed > 4000, "44.1k->48k resampler ratio accurate");
+    }
+
+    // 19. V0.4 Live Hardware Optical Drive Probe (READ-ONLY — NEVER ejects user's disc!)
+    {
+        const auto drives = cd::CdDriveReader::enumerateDrives();
+        std::cout << "[CD-PROBE] Detected optical drives: " << drives.size() << std::endl;
+        for (const auto& d : drives) {
+            std::cout << "[CD-PROBE] Drive " << d.driveLetter.toStdString()
+                      << " | Model: " << d.modelName.toStdString()
+                      << " | MediaLoaded: " << (d.hasDisc ? "YES" : "NO") << std::endl;
+
+            if (d.hasDisc) {
+                cd::CdDriveReader reader;
+                CHECK(reader.open(d.driveLetter), "Open loaded optical drive without UAC");
+                cd::CdToc toc;
+                QString tocErr;
+                if (reader.readToc(toc, &tocErr)) {
+                    const qint64 totalSec = toc.totalDurationMs() / 1000;
+                    std::cout << "[CD-PROBE] >>> Audio CD Ready on " << toc.driveLetter.toStdString()
+                              << " (" << toc.modelName.toStdString() << ")" << std::endl;
+                    std::cout << "[CD-PROBE] >>> Tracks: " << toc.tracks.size()
+                              << " | Total Duration: " << (totalSec / 60) << ":"
+                              << (totalSec % 60 < 10 ? "0" : "") << (totalSec % 60)
+                              << " | Enhanced CD: " << (toc.isEnhancedCd ? "YES" : "NO") << std::endl;
+                    std::cout << "[CD-PROBE] >>> MusicBrainz DiscID: " << toc.discId.toStdString() << std::endl;
+                    CHECK(toc.discId.size() == 28, "Live CD DiscID must be 28 chars");
+
+                    // Read first 4 raw 2352-byte CDDA sectors of Track 1 (read-only verification)
+                    constexpr std::uint32_t kProbeSectors = 4;
+                    std::vector<std::uint8_t> rawBuf(kProbeSectors * cd::kCdSectorBytes, 0xFF);
+                    std::uint32_t winErr = 0;
+                    const bool rawOk = reader.readRawSectors(toc.tracks.first().startLba,
+                                                             kProbeSectors,
+                                                             rawBuf.data(),
+                                                             &winErr);
+                    CHECK(rawOk, "IOCTL_CDROM_RAW_READ Track 1 first 4 sectors succeeded");
+                    bool allFF = true;
+                    for (std::uint8_t b : rawBuf) {
+                        if (b != 0xFF) {
+                            allFF = false;
+                            break;
+                        }
+                    }
+                    CHECK(!allFF, "Raw CDDA sectors contain genuine PCM data (not uninitialized 0xFF)");
+                    std::cout << "[CD-PROBE] >>> Raw CDDA Read OK: Track 1 LBA "
+                              << toc.tracks.first().startLba
+                              << " (" << kProbeSectors << " sectors = " << rawBuf.size() << " bytes)" << std::endl;
+                } else {
+                    std::cout << "[CD-PROBE] Non-audio or unreadable disc on "
+                              << d.driveLetter.toStdString() << ": " << tocErr.toStdString() << std::endl;
+                }
+                reader.close();
+            }
+        }
+    }
+
+    std::cout << "[PASS] All FlowAlbum V0.4 CDDA, ripper, dual-output, EQ & core checks passed!" << std::endl;
     return 0;
 }

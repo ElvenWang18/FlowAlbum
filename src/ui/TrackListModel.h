@@ -31,6 +31,8 @@ public:
     QVariant data(const QModelIndex& index, int role = Qt::DisplayRole) const override;
     QHash<int, QByteArray> roleNames() const override;
 
+    Q_INVOKABLE QVariantMap get(int row) const;
+
     void setTracks(const QVector<core::TrackInfo>& tracks);
     void setActiveTrackId(std::int64_t trackId);
     void updateTrackLoved(std::int64_t trackId, bool isLoved);

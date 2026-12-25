@@ -48,6 +48,25 @@ QHash<int, QByteArray> TrackListModel::roleNames() const {
     };
 }
 
+QVariantMap TrackListModel::get(int row) const {
+    QVariantMap m;
+    if (row < 0 || row >= m_tracks.size()) {
+        return m;
+    }
+    const auto& t = m_tracks[row];
+    m.insert(QStringLiteral("trackId"), static_cast<qint64>(t.id));
+    m.insert(QStringLiteral("discNumber"), t.discNumber);
+    m.insert(QStringLiteral("trackNumber"), t.trackNumber);
+    m.insert(QStringLiteral("title"), t.title);
+    m.insert(QStringLiteral("artist"), t.artist);
+    m.insert(QStringLiteral("durationMs"), static_cast<qint64>(t.durationMs));
+    m.insert(QStringLiteral("durationText"), formatDuration(t.durationMs));
+    m.insert(QStringLiteral("qualityBadge"), formatQuality(t));
+    m.insert(QStringLiteral("isLoved"), t.isLoved);
+    m.insert(QStringLiteral("isPlayingTrack"), t.id == m_activeTrackId);
+    return m;
+}
+
 void TrackListModel::setTracks(const QVector<core::TrackInfo>& tracks) {
     beginResetModel();
     m_tracks = tracks;

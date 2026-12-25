@@ -1,6 +1,7 @@
 #pragma once
 
 #include "audio/BiquadEq.h"
+#include "audio/IAudioTrackSource.h"
 #include "audio/SpscRingBuffer.h"
 #include "core/Types.h"
 
@@ -11,12 +12,12 @@
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 
 struct ma_context;
 struct ma_device;
-struct ma_decoder;
 
 namespace audio {
 
@@ -37,20 +38,25 @@ struct AudioOutputConfig {
 };
 
 // Pull-model gapless audio engine backed by miniaudio (WASAPI on Windows).
-// V0.3 upgrades:
-//  - WASAPI playback device enumeration & glitch-free hot switching without losing track position
-//  - Single-route WASAPI Exclusive mode with automatic graceful fallback to Shared mode
-//  - Dual simultaneous output (two independent headphones/speakers) via wait-free SPSC ring buffer,
-//    each route running its own independent RBJ Biquad 10-band GEQ / PEQ & volume pipeline
+// V0.4 upgrades:
+//  - Pluggable IAudioTrackSource abstraction (built-in FileTrackSource + cdda:// CdTrackSource)
+//  - Strict separation of temporary buffer underrun vs true track EOF (zero false skips on optical seek)
+//  - Lazy Pre-roll armPreload() ~6s before track end for 0ms gapless optical CD transitions
+//  - Safe stopAndClearQueue() & sourceHardwareLost() notifications on drive eject/disconnect
 class GaplessAudioEngine : public QObject {
     Q_OBJECT
 
 public:
+    using TrackSourceFactory = std::function<std::unique_ptr<IAudioTrackSource>(const core::TrackInfo&, bool startImmediately)>;
+
     explicit GaplessAudioEngine(QObject* parent = nullptr);
     ~GaplessAudioEngine() override;
 
     bool initialize();
     void shutdown();
+
+    // Register optional custom source factory (e.g. cdda:// optical CD playback)
+    void setCustomSourceFactory(TrackSourceFactory factory);
 
     // Device enumeration & multi-route output switching
     QVector<AudioDeviceInfo> enumeratePlaybackDevices();
@@ -67,6 +73,9 @@ public:
                         int startIndex = 0,
                         std::int64_t startPositionMs = 0,
                         bool autoPlay = true);
+
+    // Immediately silence output, drop queue, and destroy active/preloaded track sources.
+    void stopAndClearQueue();
 
     void play();
     void pause();
@@ -106,12 +115,16 @@ public:
     std::int64_t durationMs() const;
     const QVector<core::TrackInfo>& queue() const { return m_queue; }
 
+    static constexpr std::uint32_t kOutputSampleRate = 48000;
+    static constexpr std::uint32_t kOutputChannels = 2;
+
 signals:
     void playbackStateChanged(bool playing);
     void currentTrackChanged(int trackIndex);
     void positionChanged(qint64 positionMs, qint64 durationMs);
     void albumFinished();
     void outputRouteChanged();
+    void sourceHardwareLost();
 
 private:
     enum class FadeState : int {
@@ -126,13 +139,6 @@ private:
         std::uint64_t framePos{0};
         std::int64_t steadyTimeNs{0};
         bool playing{false};
-    };
-
-    struct DecoderHandle {
-        std::unique_ptr<ma_decoder> decoder;
-        std::uint64_t totalFrames = 0;
-        std::uint64_t framesPlayed = 0;
-        ~DecoderHandle();
     };
 
     struct CachedEndpoint;
@@ -152,16 +158,15 @@ private:
     bool openConfiguredDevices(const AudioOutputConfig& cfg);
     void refreshEndpointCacheLocked();
 
-    std::unique_ptr<DecoderHandle> openDecoder(const QString& filePath) const;
-    void preloadNextDecoderLocked();
+    std::unique_ptr<IAudioTrackSource> openTrackSource(const core::TrackInfo& track, bool startImmediately) const;
+    void preloadNextSourceLocked();
     void onPollTimer();
 
-    static constexpr std::uint32_t kOutputSampleRate = 48000;
-    static constexpr std::uint32_t kOutputChannels = 2;
     static constexpr float kDeclickDurationSec = 0.015f;
     static constexpr float kDeclickStepPerFrame = 1.0f / (kOutputSampleRate * kDeclickDurationSec);
     static constexpr float kGainSmoothCoeff = 0.0045f;
     static constexpr std::int64_t kMaxClockExtrapolationMs = 40;
+    static constexpr std::uint64_t kLazyPrerollThresholdFrames = kOutputSampleRate * 6ULL; // 6 seconds
 
     std::unique_ptr<ma_context> m_context;
     bool m_contextInitialized = false;
@@ -178,11 +183,14 @@ private:
     QString m_activeSecondaryName;
     QString m_outputStatusMessage;
 
+    TrackSourceFactory m_customSourceFactory;
+
     mutable std::mutex m_mutex;
     QVector<core::TrackInfo> m_queue;
-    std::unique_ptr<DecoderHandle> m_currentDecoder;
-    std::unique_ptr<DecoderHandle> m_nextDecoder;
-    std::unique_ptr<DecoderHandle> m_retiredDecoder;
+    std::unique_ptr<IAudioTrackSource> m_currentSource;
+    std::unique_ptr<IAudioTrackSource> m_nextSource;
+    std::unique_ptr<IAudioTrackSource> m_retiredSource;
+    bool m_nextPreloadArmed = false;
 
     std::atomic<int> m_currentIndex{-1};
     std::atomic<int> m_queueSize{0};
@@ -197,6 +205,7 @@ private:
     std::atomic<std::uint64_t> m_currentTotalFrames{0};
     std::atomic<bool> m_pendingTrackAdvance{false};
     std::atomic<bool> m_pendingAlbumFinished{false};
+    std::atomic<bool> m_pendingHardwareLost{false};
 
     // Audio-thread-only DSP state
     float m_declickGain = 0.0f;

@@ -23,6 +23,8 @@ Window {
     property bool searchBarOpen: false
     property bool eqPanelOpen: false
     property bool outputPanelOpen: false
+    property bool cdEditorOpen: false
+    property bool pendingRipAfterFolderPick: false
 
     readonly property bool isMaximized: visibility === Window.Maximized
 
@@ -40,6 +42,33 @@ Window {
         id: folderDialog
         title: "选择本地音乐专辑文件夹"
         onAccepted: appController.importFolder(selectedFolder)
+    }
+
+    FolderDialog {
+        id: ripFolderDialog
+        title: "选择 CD 无损抓轨归档根目录"
+        onAccepted: {
+            if (mainWindow.pendingRipAfterFolderPick) {
+                mainWindow.pendingRipAfterFolderPick = false
+                cdController.startRipToFolder(selectedFolder)
+            } else {
+                cdController.setRipOutputRoot(selectedFolder)
+            }
+        }
+        onRejected: {
+            mainWindow.pendingRipAfterFolderPick = false
+        }
+    }
+
+    Connections {
+        target: cdController
+        function onRipFolderSelectionRequired() {
+            mainWindow.pendingRipAfterFolderPick = true
+            ripFolderDialog.open()
+        }
+        function onCdDiscRemoved() {
+            mainWindow.cdEditorOpen = false
+        }
     }
 
     DesktopLyricWindow {
@@ -69,6 +98,15 @@ Window {
             }
 
             if (bookletLightbox.opened) {
+                return
+            }
+
+            if (mainWindow.cdEditorOpen) {
+                if (event.key === Qt.Key_Escape) {
+                    mainWindow.cdEditorOpen = false
+                    shortcutHost.forceActiveFocus()
+                    event.accepted = true
+                }
                 return
             }
 
@@ -609,13 +647,13 @@ Window {
                     color: "#1B1C1F"
                 }
 
-                // Empty Library Welcome State
+                // Empty Library Welcome State (only when both local library and optical drive are empty)
                 ColumnLayout {
                     anchors.centerIn: parent
                     anchors.verticalCenterOffset: -42
                     width: Math.min(parent.width - 48, 380)
                     spacing: 14
-                    visible: !appController.hasSelectedAlbum && albumModel.count === 0 && !appController.isScanning
+                    visible: !appController.hasSelectedAlbum && albumModel.count === 0 && !cdController.hasDisc && !appController.isScanning
 
                     SvgIcon {
                         Layout.alignment: Qt.AlignHCenter
@@ -685,22 +723,30 @@ Window {
                 AlbumShelfView {
                     anchors.fill: parent
                     z: 2
-                    visible: !appController.hasSelectedAlbum && albumModel.count > 0
+                    visible: !appController.hasSelectedAlbum && (albumModel.count > 0 || cdController.hasDisc)
                     viewMode: appController.albumViewMode
                     groups: albumModel.groupedAlbums
                     shelfPlankColor: mainWindow.activeTheme.shelfPlank
                     onAlbumOpened: function(id) { appController.openAlbum(id) }
                     onAlbumPlayRequested: function(id) { appController.playAlbumFromStart(id) }
                     onAlbumFavoriteToggled: function(id) { appController.toggleAlbumFavorite(id) }
+                    onPhysicalCdOpened: appController.openPhysicalCd()
+                    onPhysicalCdPlayRequested: appController.playPhysicalCdFromStart()
+                    onPhysicalCdEditRequested: mainWindow.cdEditorOpen = true
                 }
 
-                // Responsive Album Detail View
+                // Responsive Unified Album & Physical CD Detail View
                 AlbumDetailView {
                     anchors.fill: parent
                     z: 2
                     visible: appController.hasSelectedAlbum
                     onBackRequested: appController.closeAlbum()
                     onOpenBookletRequested: bookletLightbox.open(appController.selectedBookletPages, 0)
+                    onEditCdMetadataRequested: mainWindow.cdEditorOpen = true
+                    onChooseRipFolderRequested: {
+                        mainWindow.pendingRipAfterFolderPick = false
+                        ripFolderDialog.open()
+                    }
                 }
 
                 // Full-width Seamless Integrated Bottom PlayerBar
@@ -762,6 +808,18 @@ Window {
             opened: mainWindow.nowPlayingOpen
             onCloseRequested: mainWindow.nowPlayingOpen = false
             onOpenBookletRequested: bookletLightbox.open(appController.playingBookletPages, 0)
+        }
+
+        // Physical CD Release Edition & Manual Tag / Cover Editor Overlay
+        CdMetadataEditor {
+            id: cdMetadataEditor
+            anchors.fill: parent
+            z: 68
+            opened: mainWindow.cdEditorOpen
+            onCloseRequested: {
+                mainWindow.cdEditorOpen = false
+                shortcutHost.forceActiveFocus()
+            }
         }
 
         // Cinema Booklet Lightbox

@@ -57,6 +57,70 @@ AppController::AppController(QObject* parent)
         saveSessionNow();
     });
 
+    connect(&m_audioEngine, &audio::GaplessAudioEngine::sourceHardwareLost, this, [this]() {
+        if (m_isPlayingPhysicalCd) {
+            m_isPlayingPhysicalCd = false;
+            m_playingAlbum = {};
+            m_playingTrack = {};
+            m_cdController.setActivePlayingTrackId(0);
+            m_lyricModel.clear();
+            emit playbackInfoChanged();
+            emit playbackStateChanged();
+            emit playingThemeChanged();
+        }
+        m_cdController.handleHardwareLost();
+    });
+
+    connect(&m_cdController, &CdController::cdMetadataUpdated, this, [this]() {
+        if (m_isViewingPhysicalCd) {
+            emit selectedAlbumChanged();
+            emit selectedThemeChanged();
+        }
+        if (m_isPlayingPhysicalCd && m_cdController.hasDisc()) {
+            m_playingAlbum = m_cdController.buildVirtualAlbumInfo();
+            const auto tracks = m_cdController.buildVirtualTracks();
+            for (const auto& t : tracks) {
+                if (t.id == m_playingTrack.id) {
+                    const bool titleChanged = (m_playingTrack.title != t.title || m_playingTrack.artist != t.artist);
+                    m_playingTrack.title = t.title;
+                    m_playingTrack.artist = t.artist;
+                    if (titleChanged) {
+                        requestLyricsForPlayingTrack(false);
+                    }
+                    break;
+                }
+            }
+            emit playbackInfoChanged();
+            emit playingThemeChanged();
+        }
+    });
+
+    connect(&m_cdController, &CdController::cdDiscRemoved, this, [this]() {
+        if (m_isPlayingPhysicalCd) {
+            m_audioEngine.stopAndClearQueue();
+            m_isPlayingPhysicalCd = false;
+            m_playingAlbum = {};
+            m_playingTrack = {};
+            m_positionMs = 0;
+            m_durationMs = 0;
+            m_cdController.setActivePlayingTrackId(0);
+            m_lyricModel.clear();
+            emit playbackInfoChanged();
+            emit playbackStateChanged();
+            emit positionChanged();
+            emit playingThemeChanged();
+        }
+        if (m_isViewingPhysicalCd) {
+            closeAlbum();
+        }
+    });
+
+    connect(&m_cdController, &CdController::cdRipCompleted, this, [this](const QString& archiveFolder) {
+        if (!archiveFolder.isEmpty()) {
+            importFolderPath(archiveFolder);
+        }
+    });
+
     // Periodically persist playback position every 5 seconds while playing
     m_sessionSaveTimer.setInterval(5000);
     connect(&m_sessionSaveTimer, &QTimer::timeout, this, [this]() {
@@ -76,6 +140,7 @@ AppController::AppController(QObject* parent)
 }
 
 AppController::~AppController() {
+    m_cdController.shutdown();
     m_audioOutputController.saveNow();
     m_eqController.saveNow();
     saveSessionNow();
@@ -171,19 +236,38 @@ bool AppController::initialize(const QString& dataDirOverride) {
     });
 
     m_audioEngine.initialize();
+    m_cdController.initialize(m_db.get(), dataDir);
     reloadAlbumsFromDb();
     restoreLastSession();
     m_sessionSaveTimer.start();
     return true;
 }
 
+QString AppController::selectedAlbumTitle() const {
+    return m_isViewingPhysicalCd ? m_cdController.albumTitle() : m_selectedAlbum.title;
+}
+
+QString AppController::selectedAlbumArtist() const {
+    return m_isViewingPhysicalCd ? m_cdController.albumArtist() : m_selectedAlbum.artist;
+}
+
+int AppController::selectedAlbumYear() const {
+    return m_isViewingPhysicalCd ? m_cdController.albumYear() : m_selectedAlbum.year;
+}
+
 QString AppController::selectedAlbumCoverUrl() const {
+    if (m_isViewingPhysicalCd) {
+        return m_cdController.coverUrl();
+    }
     return m_selectedAlbum.coverPath.isEmpty()
                ? QString()
                : QUrl::fromLocalFile(m_selectedAlbum.coverPath).toString();
 }
 
 QString AppController::selectedAlbumMetaText() const {
+    if (m_isViewingPhysicalCd) {
+        return m_cdController.metaText();
+    }
     if (m_selectedAlbum.id <= 0) {
         return {};
     }
@@ -200,33 +284,40 @@ QString AppController::selectedAlbumMetaText() const {
 }
 
 QString AppController::selectedAccentColor() const {
+    if (m_isViewingPhysicalCd) return m_cdController.accentColor();
     if (m_selectedAlbum.id > 0 && !m_selectedAlbum.accentColor.isEmpty()) return m_selectedAlbum.accentColor;
     return QStringLiteral("#6E9CE2");
 }
 
 QString AppController::selectedSecondaryColor() const {
+    if (m_isViewingPhysicalCd) return m_cdController.secondaryColor();
     if (m_selectedAlbum.id > 0 && !m_selectedAlbum.secondaryColor.isEmpty()) return m_selectedAlbum.secondaryColor;
     return selectedAccentColor();
 }
 
 QString AppController::selectedHighlightColor() const {
+    if (m_isViewingPhysicalCd) return m_cdController.highlightColor();
     if (m_selectedAlbum.id > 0 && !m_selectedAlbum.highlightColor.isEmpty()) return m_selectedAlbum.highlightColor;
     return QStringLiteral("#A9CCF5");
 }
 
 QString AppController::selectedAmbientColor() const {
+    if (m_isViewingPhysicalCd) return m_cdController.ambientColor();
     if (m_selectedAlbum.id > 0 && !m_selectedAlbum.ambientColor.isEmpty()) return m_selectedAlbum.ambientColor;
     return QStringLiteral("#151B26");
 }
 
 QString AppController::playingCoverUrl() const {
+    if (m_isPlayingPhysicalCd && m_cdController.hasDisc()) {
+        return m_cdController.coverUrl();
+    }
     return m_playingAlbum.coverPath.isEmpty()
                ? QString()
                : QUrl::fromLocalFile(m_playingAlbum.coverPath).toString();
 }
 
 QString AppController::playingQualityBadge() const {
-    if (m_playingTrack.id <= 0) {
+    if (m_playingTrack.id == 0) {
         return {};
     }
     if (m_playingTrack.sampleRate > 0 && m_playingTrack.bitDepth > 0 &&
@@ -241,22 +332,22 @@ QString AppController::playingQualityBadge() const {
 }
 
 QString AppController::playingAccentColor() const {
-    if (m_playingAlbum.id > 0 && !m_playingAlbum.accentColor.isEmpty()) return m_playingAlbum.accentColor;
+    if (m_playingAlbum.id != 0 && !m_playingAlbum.accentColor.isEmpty()) return m_playingAlbum.accentColor;
     return QStringLiteral("#5A8AC6");
 }
 
 QString AppController::playingSecondaryColor() const {
-    if (m_playingAlbum.id > 0 && !m_playingAlbum.secondaryColor.isEmpty()) return m_playingAlbum.secondaryColor;
+    if (m_playingAlbum.id != 0 && !m_playingAlbum.secondaryColor.isEmpty()) return m_playingAlbum.secondaryColor;
     return QStringLiteral("#6E65B8");
 }
 
 QString AppController::playingHighlightColor() const {
-    if (m_playingAlbum.id > 0 && !m_playingAlbum.highlightColor.isEmpty()) return m_playingAlbum.highlightColor;
+    if (m_playingAlbum.id != 0 && !m_playingAlbum.highlightColor.isEmpty()) return m_playingAlbum.highlightColor;
     return QStringLiteral("#9DC4F2");
 }
 
 QString AppController::playingAmbientColor() const {
-    if (m_playingAlbum.id > 0 && !m_playingAlbum.ambientColor.isEmpty()) return m_playingAlbum.ambientColor;
+    if (m_playingAlbum.id != 0 && !m_playingAlbum.ambientColor.isEmpty()) return m_playingAlbum.ambientColor;
     return QStringLiteral("#161D2B");
 }
 
@@ -326,6 +417,14 @@ void AppController::setAlbumViewMode(const QString& mode) {
     scheduleSaveUiPreferences();
 }
 
+void AppController::setDetailTrackLayout(const QString& layout) {
+    const QString normalized = (layout == QStringLiteral("flat")) ? QStringLiteral("flat") : QStringLiteral("arc");
+    if (m_uiPrefs.detailTrackLayout == normalized) return;
+    m_uiPrefs.detailTrackLayout = normalized;
+    emit uiPreferencesChanged();
+    scheduleSaveUiPreferences();
+}
+
 void AppController::setThemeId(const QString& themeId) {
     QString normalized = QStringLiteral("classic");
     if (themeId == QStringLiteral("christmas") || themeId == QStringLiteral("halloween") ||
@@ -376,21 +475,30 @@ void AppController::rescanLibrary() {
 }
 
 void AppController::openAlbum(qint64 albumId) {
+    if (albumId == CdController::kVirtualCdAlbumId) {
+        openPhysicalCd();
+        return;
+    }
     if (!m_db || albumId <= 0) {
         return;
     }
+    m_isViewingPhysicalCd = false;
     m_selectedAlbum = m_db->loadAlbumById(albumId);
     const auto tracks = m_db->loadTracksForAlbum(albumId);
 
+    QVariantList discNums;
     bool multiDisc = false;
     int firstDisc = tracks.isEmpty() ? 1 : tracks.first().discNumber;
     for (const auto& t : tracks) {
+        if (!discNums.contains(t.discNumber)) {
+            discNums.push_back(t.discNumber);
+        }
         if (t.discNumber > 1 || t.discNumber != firstDisc) {
             multiDisc = true;
-            break;
         }
     }
     m_selectedHasMultipleDiscs = multiDisc;
+    m_selectedDiscNumbers = discNums;
 
     m_trackModel.setTracks(tracks);
     m_trackModel.setActiveTrackId(m_playingTrack.id);
@@ -408,12 +516,30 @@ void AppController::openAlbum(qint64 albumId) {
     }
 }
 
-void AppController::closeAlbum() {
-    if (m_selectedAlbum.id == 0) {
+void AppController::openPhysicalCd() {
+    if (!m_cdController.hasDisc()) {
         return;
     }
+    m_isViewingPhysicalCd = true;
     m_selectedAlbum = {};
     m_selectedHasMultipleDiscs = false;
+    m_selectedDiscNumbers = {1};
+    m_selectedBookletPages.clear();
+    m_selectedBookletToken.fetch_add(1, std::memory_order_acq_rel);
+    m_cdController.setActivePlayingTrackId(m_isPlayingPhysicalCd ? m_playingTrack.id : 0);
+    emit selectedAlbumChanged();
+    emit selectedThemeChanged();
+    emit selectedBookletChanged();
+}
+
+void AppController::closeAlbum() {
+    if (!m_isViewingPhysicalCd && m_selectedAlbum.id == 0) {
+        return;
+    }
+    m_isViewingPhysicalCd = false;
+    m_selectedAlbum = {};
+    m_selectedHasMultipleDiscs = false;
+    m_selectedDiscNumbers.clear();
     m_selectedBookletPages.clear();
     m_selectedBookletToken.fetch_add(1, std::memory_order_acq_rel);
     m_trackModel.setTracks({});
@@ -423,16 +549,26 @@ void AppController::closeAlbum() {
 }
 
 void AppController::openPlayingAlbum() {
-    if (m_playingAlbum.id > 0) {
+    if (m_isPlayingPhysicalCd) {
+        openPhysicalCd();
+    } else if (m_playingAlbum.id > 0) {
         openAlbum(static_cast<qint64>(m_playingAlbum.id));
     }
 }
 
 void AppController::playAlbumFromStart(qint64 albumId) {
+    if (albumId == CdController::kVirtualCdAlbumId) {
+        playPhysicalCdFromStart();
+        return;
+    }
     playAlbumAtTrack(albumId, 0);
 }
 
 void AppController::playAlbumAtTrack(qint64 albumId, int trackIndex) {
+    if (albumId == CdController::kVirtualCdAlbumId) {
+        playPhysicalCdAtTrack(trackIndex);
+        return;
+    }
     if (!m_db || albumId <= 0) {
         return;
     }
@@ -442,13 +578,15 @@ void AppController::playAlbumAtTrack(qint64 albumId, int trackIndex) {
         return;
     }
 
-    const bool albumChanged = (m_playingAlbum.id != album.id);
+    const bool albumChanged = (m_isPlayingPhysicalCd || m_playingAlbum.id != album.id);
+    m_isPlayingPhysicalCd = false;
+    m_cdController.setActivePlayingTrackId(0);
     m_playingAlbum = album;
     if (m_audioEngine.loadAlbumQueue(tracks, trackIndex, 0, true)) {
         syncCurrentTrackFromEngine(m_audioEngine.currentTrackIndex());
         emit playingThemeChanged();
         if (albumChanged) {
-            if (m_selectedAlbum.id == m_playingAlbum.id && !m_selectedBookletPages.isEmpty()) {
+            if (!m_isViewingPhysicalCd && m_selectedAlbum.id == m_playingAlbum.id && !m_selectedBookletPages.isEmpty()) {
                 m_playingBookletPages = m_selectedBookletPages;
                 emit playingBookletChanged();
             } else {
@@ -461,9 +599,34 @@ void AppController::playAlbumAtTrack(qint64 albumId, int trackIndex) {
     }
 }
 
+void AppController::playPhysicalCdFromStart() {
+    playPhysicalCdAtTrack(0);
+}
+
+void AppController::playPhysicalCdAtTrack(int trackIndex) {
+    if (!m_cdController.hasDisc()) {
+        return;
+    }
+    const auto tracks = m_cdController.buildVirtualTracks();
+    if (tracks.isEmpty()) {
+        return;
+    }
+    m_isPlayingPhysicalCd = true;
+    m_playingAlbum = m_cdController.buildVirtualAlbumInfo();
+    m_playingBookletPages.clear();
+    emit playingBookletChanged();
+
+    if (m_audioEngine.loadAlbumQueue(tracks, trackIndex, 0, true)) {
+        syncCurrentTrackFromEngine(m_audioEngine.currentTrackIndex());
+        emit playingThemeChanged();
+    }
+}
+
 void AppController::togglePlayPause() {
     if (!hasActivePlayback()) {
-        if (m_selectedAlbum.id > 0) {
+        if (m_isViewingPhysicalCd) {
+            playPhysicalCdFromStart();
+        } else if (m_selectedAlbum.id > 0) {
             playAlbumFromStart(static_cast<qint64>(m_selectedAlbum.id));
         }
         return;
@@ -566,33 +729,37 @@ qint64 AppController::interpolatedPositionMs() const {
 }
 
 void AppController::adjustLyricOffset(int deltaMs) {
-    if (!m_db || m_playingTrack.id <= 0) {
+    if (m_playingTrack.id == 0) {
         return;
     }
     const int nextOffset = std::clamp(m_playingTrack.lyricOffsetMs + deltaMs, -15000, 15000);
     m_playingTrack.lyricOffsetMs = nextOffset;
-    m_db->setTrackLyricOffset(m_playingTrack.id, nextOffset);
+    if (!m_isPlayingPhysicalCd && m_db && m_playingTrack.id > 0) {
+        m_db->setTrackLyricOffset(m_playingTrack.id, nextOffset);
+    }
     m_lyricModel.setUserOffsetMs(nextOffset);
 }
 
 void AppController::resetLyricOffset() {
-    if (!m_db || m_playingTrack.id <= 0) {
+    if (m_playingTrack.id == 0) {
         return;
     }
     m_playingTrack.lyricOffsetMs = 0;
-    m_db->setTrackLyricOffset(m_playingTrack.id, 0);
+    if (!m_isPlayingPhysicalCd && m_db && m_playingTrack.id > 0) {
+        m_db->setTrackLyricOffset(m_playingTrack.id, 0);
+    }
     m_lyricModel.setUserOffsetMs(0);
 }
 
 void AppController::refetchLyrics() {
-    if (m_playingTrack.id <= 0) {
+    if (m_playingTrack.id == 0) {
         return;
     }
     requestLyricsForPlayingTrack(true);
 }
 
 void AppController::importLyricFile(const QUrl& fileUrl) {
-    if (!m_lyricService || m_playingTrack.id <= 0) {
+    if (!m_lyricService || m_playingTrack.id == 0) {
         return;
     }
     const QString localPath = fileUrl.isLocalFile() ? fileUrl.toLocalFile() : fileUrl.toString();
@@ -605,7 +772,7 @@ void AppController::importLyricFile(const QUrl& fileUrl) {
     q.artist = !m_playingTrack.artist.isEmpty() ? m_playingTrack.artist : m_playingAlbum.artist;
     q.album = m_playingAlbum.title;
     q.durationMs = m_durationMs > 0 ? m_durationMs : m_playingTrack.durationMs;
-    q.filePath = m_playingTrack.filePath;
+    q.filePath = m_isPlayingPhysicalCd ? QString() : m_playingTrack.filePath;
     m_lyricService->importLocalLyrics(q, localPath);
 }
 
@@ -708,8 +875,8 @@ void AppController::syncCurrentTrackFromEngine(int trackIndex) {
     }
 
     m_playingTrack = queue[trackIndex];
-    // Refresh loved state & per-track lyric offset from SQLite
-    if (m_db && m_playingAlbum.id > 0) {
+    // Refresh loved state & per-track lyric offset from SQLite for local library tracks
+    if (!m_isPlayingPhysicalCd && m_db && m_playingAlbum.id > 0) {
         const auto freshTracks = m_db->loadTracksForAlbum(m_playingAlbum.id);
         for (const auto& t : freshTracks) {
             if (t.id == m_playingTrack.id) {
@@ -720,7 +887,8 @@ void AppController::syncCurrentTrackFromEngine(int trackIndex) {
         }
     }
 
-    m_trackModel.setActiveTrackId(m_playingTrack.id);
+    m_trackModel.setActiveTrackId(m_isPlayingPhysicalCd ? 0 : m_playingTrack.id);
+    m_cdController.setActivePlayingTrackId(m_isPlayingPhysicalCd ? m_playingTrack.id : 0);
     m_durationMs = m_audioEngine.durationMs();
     m_positionMs = m_audioEngine.positionMs();
 
@@ -733,7 +901,7 @@ void AppController::syncCurrentTrackFromEngine(int trackIndex) {
 }
 
 void AppController::requestLyricsForPlayingTrack(bool forceRefresh) {
-    if (!m_lyricService || m_playingTrack.id <= 0) {
+    if (!m_lyricService || m_playingTrack.id == 0) {
         return;
     }
     lyrics::LyricQuery q;
@@ -742,7 +910,7 @@ void AppController::requestLyricsForPlayingTrack(bool forceRefresh) {
     q.artist = !m_playingTrack.artist.isEmpty() ? m_playingTrack.artist : m_playingAlbum.artist;
     q.album = m_playingAlbum.title;
     q.durationMs = m_durationMs > 0 ? m_durationMs : m_playingTrack.durationMs;
-    q.filePath = m_playingTrack.filePath;
+    q.filePath = m_isPlayingPhysicalCd ? QString() : m_playingTrack.filePath;
     m_lyricService->requestLyrics(q, forceRefresh);
 }
 
@@ -778,12 +946,15 @@ void AppController::saveSessionNow() {
     if (!m_db) {
         return;
     }
-    core::PlaybackSnapshot snap;
-    snap.albumId = m_playingAlbum.id;
-    snap.trackId = m_playingTrack.id;
-    snap.positionMs = m_audioEngine.positionMs();
-    snap.volume = m_audioEngine.volume();
-    m_db->savePlaybackSnapshot(snap);
+    // Only overwrite last_session when playing a persistent local library album
+    if (!m_isPlayingPhysicalCd && m_playingAlbum.id > 0) {
+        core::PlaybackSnapshot snap;
+        snap.albumId = m_playingAlbum.id;
+        snap.trackId = m_playingTrack.id;
+        snap.positionMs = m_audioEngine.positionMs();
+        snap.volume = m_audioEngine.volume();
+        m_db->savePlaybackSnapshot(snap);
+    }
     m_db->saveUiPreferences(m_uiPrefs);
 }
 

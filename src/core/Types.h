@@ -69,6 +69,7 @@ struct UiPreferences {
     bool showTranslation = true;
     bool showRomaji = true;
     QString albumViewMode = QStringLiteral("shelf");
+    QString detailTrackLayout = QStringLiteral("arc");
     QString themeId = QStringLiteral("classic");
 };
 

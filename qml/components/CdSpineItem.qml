@@ -1,9 +1,8 @@
 import QtQuick
 import QtQuick.Effects
 
-// Unified 3D physical CD entity powering BOTH the Bookshelf Spine view and the Flat Cover Grid view.
-// Switching between "shelf" and "grid" keeps the exact same instances alive and smoothly rotates
-// every album in unison around its left hinge axis (+72 deg <-> 0 deg) while gliding into place.
+// Unified 3D physical CD entity powering BOTH the Bookshelf Spine view and the Flat Cover Grid view,
+// as well as the dedicated Physical Optical Drive Disc slot with 4-stage insertion & reverse ejection.
 Item {
     id: root
 
@@ -18,23 +17,143 @@ Item {
     property int itemIndex: 0
     property string viewMode: "shelf" // "shelf" | "grid"
 
+    // V0.4 Physical CD & Hover Disc-Peek properties
+    property bool isPhysicalCd: false
+    property int insertSequence: 0
+    property bool ejecting: false
+    property bool isRightNeighborOfHovered: false
+    property real edgeShiftX: 0
+
     signal opened(var albumId)
     signal playRequested(var albumId)
     signal favoriteToggled(var albumId)
     signal shelfHoverChanged(bool hovered)
+    signal gridHoverChanged(bool hovered)
 
     readonly property bool isGrid: viewMode === "grid"
-    readonly property bool hovered: hoverHandler.hovered
-    readonly property bool shelfExpanded: !isGrid && hovered
+    readonly property bool rawHovered: isGrid ? gridHoverHandler.hovered : shelfHoverHandler.hovered
+    readonly property bool shelfExpanded: !isGrid && (rawHovered || introForceFront || ejecting)
 
-    onShelfExpandedChanged: root.shelfHoverChanged(shelfExpanded)
+    // 45 ms debounce in grid mode so brushing across covers never jitters or flashes discs
+    property bool gridHoveredDebounced: false
+    Timer {
+        id: gridHoverTimer
+        interval: 45
+        repeat: false
+        onTriggered: {
+            if (root.isGrid && gridHoverHandler.hovered && !root.ejecting) {
+                root.gridHoveredDebounced = true
+            }
+        }
+    }
+
+    Connections {
+        target: gridHoverHandler
+        function onHoveredChanged() {
+            if (!root.isGrid) return
+            if (gridHoverHandler.hovered && !root.ejecting) {
+                gridHoverTimer.restart()
+            } else {
+                gridHoverTimer.stop()
+                root.gridHoveredDebounced = false
+            }
+        }
+    }
+
+    onIsGridChanged: {
+        gridHoverTimer.stop()
+        gridHoveredDebounced = false
+        shelfCloseDelay.stop()
+        shelfOpenGoal = false
+    }
+
+    onGridHoveredDebouncedChanged: root.gridHoverChanged(gridHoveredDebounced)
+
+    // Anti-clipping gate for shelf mode: retract peeking disc BEFORE rotating cover back to +72 deg
+    property bool shelfOpenGoal: false
+    Timer {
+        id: shelfCloseDelay
+        interval: 105
+        repeat: false
+        onTriggered: {
+            if (!root.shelfExpanded) {
+                root.shelfOpenGoal = false
+            }
+        }
+    }
+
+    onShelfExpandedChanged: {
+        root.shelfHoverChanged(shelfExpanded)
+        if (shelfExpanded) {
+            shelfCloseDelay.stop()
+            shelfOpenGoal = true
+        } else {
+            shelfCloseDelay.restart()
+        }
+    }
+
+    // 4-stage physical CD insertion animation state
+    property bool introForceFront: false
+    property real introOpacity: 1.0
+    property real introOffsetY: 0.0
+    property real introDiscSlide: 0.0
+    property real caseRecoilY: 0.0
+    property real metaReveal: 1.0
+
+    function playInsertionRitual() {
+        if (!isPhysicalCd) return
+        insertRitualAnim.stop()
+        introForceFront = true
+        introOpacity = 0.0
+        introOffsetY = 14.0
+        introDiscSlide = 1.0
+        caseRecoilY = 0.0
+        metaReveal = 0.35
+        insertRitualAnim.start()
+    }
+
+    onInsertSequenceChanged: {
+        if (isPhysicalCd && insertSequence > 0) {
+            playInsertionRitual()
+        }
+    }
+
+    Component.onCompleted: {
+        if (isPhysicalCd && insertSequence > 0) {
+            playInsertionRitual()
+        }
+    }
+
+    SequentialAnimation {
+        id: insertRitualAnim
+
+        // Stage 1: 3D jewel case materializes facing forward with disc ready on the right
+        ParallelAnimation {
+            NumberAnimation { target: root; property: "introOpacity"; from: 0.0; to: 1.0; duration: 260; easing.type: Easing.OutCubic }
+            NumberAnimation { target: root; property: "introOffsetY"; from: 14.0; to: 0.0; duration: 280; easing.type: Easing.OutCubic }
+        }
+
+        // Stage 2: Metallic disc glides smoothly into the sleeve + tactile -2.5px bottom micro-recoil
+        NumberAnimation { target: root; property: "introDiscSlide"; from: 1.0; to: 0.0; duration: 380; easing.type: Easing.OutCubic }
+        SequentialAnimation {
+            NumberAnimation { target: root; property: "caseRecoilY"; to: -2.5; duration: 75; easing.type: Easing.OutQuad }
+            NumberAnimation { target: root; property: "caseRecoilY"; to: 0.0; duration: 135; easing.type: Easing.OutCubic }
+        }
+
+        // Stage 3: Cover metadata softly settles
+        NumberAnimation { target: root; property: "metaReveal"; to: 1.0; duration: 240; easing.type: Easing.OutCubic }
+
+        // Stage 4: Release front lock -> in shelf mode, gently turns back to +72 deg spine stance
+        PauseAnimation { duration: 120 }
+        ScriptAction { script: root.introForceFront = false }
+    }
 
     // Unified 0..1 rotation progress:
     //   0.0 = tucked spine on shelf (+72 deg cover, 0 deg front-facing spine)
     //   1.0 = flat front-facing cover (0 deg cover, -78 deg tucked side bevel)
-    property real openProgress: (isGrid || shelfExpanded) ? 1.0 : 0.0
+    property real openProgress: (isGrid || shelfOpenGoal || introForceFront || ejecting) ? 1.0 : 0.0
     Behavior on openProgress {
-        NumberAnimation { duration: 400; easing.type: Easing.OutCubic }
+        NumberAnimation { duration: 380; easing.type: Easing.OutCubic }
     }
 
     // 0..1 morph between shelf mode and flat grid mode
@@ -43,25 +162,71 @@ Item {
         NumberAnimation { duration: 380; easing.type: Easing.OutCubic }
     }
 
-    // Fixed cover size in flat grid mode (172x172) so horizontal window resizing NEVER jitters/scales covers!
+    // Hover / ritual disc peek progress (0 = tucked inside case, 1 = 44% exposed to the right)
+    readonly property bool wantHoverDiscPeek: !ejecting && !introForceFront && (
+                                                  (isGrid && gridHoveredDebounced) ||
+                                                  (!isGrid && shelfExpanded && openProgress > 0.62)
+                                              )
+    property real hoverDiscProgress: wantHoverDiscPeek ? 1.0 : 0.0
+    Behavior on hoverDiscProgress {
+        NumberAnimation {
+            duration: root.wantHoverDiscPeek ? 310 : 155
+            easing.type: root.wantHoverDiscPeek ? Easing.OutCubic : Easing.InOutQuad
+        }
+    }
+
+    property real ejectProgress: ejecting ? 1.0 : 0.0
+    Behavior on ejectProgress {
+        NumberAnimation { duration: 340; easing.type: Easing.InOutCubic }
+    }
+
+    readonly property real effectiveDiscSlide: Math.max(hoverDiscProgress, introDiscSlide, ejectProgress * 1.12)
+
+    // Fixed cover size in flat grid mode (172x172) so horizontal window resizing NEVER jitters covers!
     readonly property int spineWidth: 32
     readonly property int shelfCoverSize: 184
     readonly property int gridCoverSize: 172
     readonly property real currentCoverSize: shelfCoverSize + (gridCoverSize - shelfCoverSize) * gridProgress
+    readonly property real discDiameter: currentCoverSize * 0.915
 
-    width: isGrid ? gridCoverSize : Math.round(52 + openProgress * 154)
+    // In shelf mode, expanded width reserves space for 44% peeking disc (~76px)
+    width: isGrid ? gridCoverSize : Math.round(52 + openProgress * 226)
     height: isGrid ? (gridCoverSize + 46) : shelfCoverSize
-    z: shelfExpanded ? 500 : (isGrid ? (hovered ? 40 : 10) : (10 + itemIndex))
+    z: (shelfExpanded || gridHoveredDebounced || ejecting) ? 500 : (isGrid ? 10 : (10 + itemIndex))
 
-    HoverHandler {
-        id: hoverHandler
+    // Depth-of-field recession for the immediate right neighbor when a flat grid card peeks its disc
+    readonly property real neighborDimFactor: (isGrid && isRightNeighborOfHovered && !gridHoveredDebounced) ? 1.0 : 0.0
+    opacity: Math.max(0.0, introOpacity * (1.0 - ejectProgress) * (1.0 - neighborDimFactor * 0.38))
+    scale: 1.0 - neighborDimFactor * 0.025
+    Behavior on opacity { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
+    Behavior on scale { NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
+
+    // Stable non-moving hover hit-box for flat grid mode (prevents hover flicker when cover shifts -12px left)
+    Item {
+        id: gridHitBox
+        x: 0
+        y: 0
+        width: root.gridCoverSize
+        height: root.gridCoverSize
+        enabled: root.isGrid
+
+        HoverHandler {
+            id: gridHoverHandler
+            enabled: root.isGrid
+        }
     }
 
-    // Subtle, feathered contact shadow beneath the CD case in shelf mode (softly fades out in grid mode)
+    // Shelf mode hover handler spans the expanding card
+    HoverHandler {
+        id: shelfHoverHandler
+        enabled: !root.isGrid
+    }
+
+    // Subtle feathered contact shadow beneath the CD case in shelf mode
     Item {
-        x: Math.round(6 + root.openProgress * 6)
+        x: Math.round(6 + root.openProgress * 6 + root.edgeShiftX)
         y: root.shelfCoverSize - 3
-        width: Math.round(34 + root.openProgress * 140)
+        width: Math.round(34 + root.openProgress * 144)
         height: 8
         opacity: (1.0 - root.gridProgress) * (0.34 + root.openProgress * 0.14)
         visible: opacity > 0.01
@@ -86,28 +251,56 @@ Item {
         }
     }
 
-    // Rigid 3D CD Case Assembly:
-    // In grid mode, shifts left by spineWidth so the 0-deg square cover aligns cleanly at x = 0.
-    // In shelf mode, hovers gently up by 5px when pulled forward.
+    // Rigid 3D CD Case Assembly + Behind-Cover Optical Disc
     Item {
         id: caseAssembly
-        x: -root.spineWidth * root.gridProgress - 18 * root.openProgress * (1.0 - root.gridProgress)
+        // In grid mode: hover gently shifts card -12px left to give peeking disc visual breathing room
+        readonly property real gridShiftLeft: (root.isGrid && root.gridHoveredDebounced) ? -12.0 : 0.0
+        property real smoothGridShift: gridShiftLeft
+        Behavior on smoothGridShift { NumberAnimation { duration: 260; easing.type: Easing.OutCubic } }
+
+        x: -root.spineWidth * root.gridProgress
+           - 16 * root.openProgress * (1.0 - root.gridProgress)
+           + smoothGridShift
+           + root.edgeShiftX * root.openProgress * (1.0 - root.gridProgress)
         y: -5 * root.openProgress * (1.0 - root.gridProgress)
+           + root.introOffsetY
+           + root.caseRecoilY
+           - root.ejectProgress * 16.0
         width: root.spineWidth + root.currentCoverSize
         height: root.currentCoverSize
 
         // =====================================================================
+        // 0. STATIC OPTICAL METALLIC DISC (sits BEHIND coverLeaf, slides out 44% to the right)
+        //    ZERO continuous playback spin! Pure physical slide.
+        // =====================================================================
+        OpticalDiscArt {
+            id: peekingDisc
+            z: 0
+            discSize: root.discDiameter
+            // Base centered behind cover; at slide=1.0, right edge protrudes 44% of disc diameter beyond cover right edge
+            readonly property real hiddenX: root.spineWidth + (root.currentCoverSize - discSize) * 0.5
+            readonly property real exposedX: root.spineWidth + root.currentCoverSize - discSize * 0.56
+            x: hiddenX + (exposedX - hiddenX) * root.effectiveDiscSlide
+            y: (root.currentCoverSize - discSize) * 0.5
+            discRotation: (1.0 - root.effectiveDiscSlide) * -14.0
+            sheenOpacity: 0.24
+            showShadow: root.effectiveDiscSlide > 0.08
+            opacity: root.effectiveDiscSlide > 0.01 ? Math.min(1.0, root.effectiveDiscSlide * 2.2) : 0.0
+            visible: opacity > 0.01
+        }
+
+        // =====================================================================
         // 1. FRONT HIGH-RESOLUTION COVER (hinged at left edge x = spineWidth)
-        //    Positive +72 deg -> right edge retreats DEEP INTO screen (true perspective)
-        //    0 deg            -> crisp flat square cover facing the viewer
         // =====================================================================
         Item {
             id: coverLeaf
+            z: 2
             x: root.spineWidth
             y: 0
             width: root.currentCoverSize
             height: root.currentCoverSize
-            scale: root.isGrid ? (coverClick.pressed ? 0.985 : (root.hovered ? 1.018 : 1.0)) : 1.0
+            scale: root.isGrid ? (coverClick.pressed ? 0.985 : (root.gridHoveredDebounced ? 1.016 : 1.0)) : 1.0
             Behavior on scale { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
 
             transform: Rotation {
@@ -133,13 +326,13 @@ Item {
 
                 Rectangle {
                     anchors.fill: parent
-                    color: "#2C2C2E"
+                    color: root.isPhysicalCd ? "#242731" : "#2C2C2E"
 
                     SvgIcon {
                         anchors.centerIn: parent
-                        name: "music-note"
-                        size: 38
-                        color: "#58FFFFFF"
+                        name: root.isPhysicalCd ? "disc" : "music-note"
+                        size: root.isPhysicalCd ? 44 : 38
+                        color: root.isPhysicalCd ? "#76C8E2FF" : "#58FFFFFF"
                         visible: root.coverUrl === ""
                     }
                 }
@@ -161,13 +354,13 @@ Item {
                 source: coverSource
                 maskEnabled: true
                 maskSource: coverMask
-                shadowEnabled: root.shelfExpanded || (root.isGrid && root.hovered)
+                shadowEnabled: root.shelfExpanded || (root.isGrid && root.gridHoveredDebounced)
                 shadowColor: "#66000000"
                 shadowBlur: 0.55
                 shadowVerticalOffset: 6
             }
 
-            // Translucent jewel-case left hinge strip (visible on physical shelf, gently fades out in clean flat grid)
+            // Translucent jewel-case left hinge strip (visible on physical shelf, gently fades out in grid)
             Rectangle {
                 anchors.left: parent.left
                 anchors.top: parent.top
@@ -217,7 +410,7 @@ Item {
                 radius: 4 + 2 * root.gridProgress
                 color: "transparent"
                 border.width: 1
-                border.color: root.hovered ? "#2AFFFFFF" : "#14FFFFFF"
+                border.color: (root.rawHovered || root.isPhysicalCd) ? "#2EFFFFFF" : "#14FFFFFF"
             }
 
             MouseArea {
@@ -227,7 +420,7 @@ Item {
                 onClicked: root.opened(root.albumId)
             }
 
-            // Quick Play SVG button (bottom-left in grid like Apple Music, bottom-right in shelf)
+            // Quick Play SVG button
             Rectangle {
                 x: root.isGrid ? 10 : (parent.width - width - 10)
                 anchors.bottom: parent.bottom
@@ -236,7 +429,7 @@ Item {
                 height: 34
                 radius: 17
                 color: playBtnMouse.containsMouse ? "#FFFFFF" : "#EEFFFFFF"
-                opacity: (root.hovered && root.openProgress > 0.55) ? 1.0 : 0.0
+                opacity: (root.rawHovered && root.openProgress > 0.55) ? 1.0 : 0.0
                 scale: playBtnMouse.pressed ? 0.92 : 1.0
                 visible: opacity > 0.02
                 Behavior on opacity { NumberAnimation { duration: 180 } }
@@ -262,8 +455,9 @@ Item {
                 }
             }
 
-            // Quick Favorite Star SVG button (opposite corner)
+            // Quick Favorite Star SVG button (hidden for transient physical CD)
             Rectangle {
+                visible: !root.isPhysicalCd && opacity > 0.02
                 x: root.isGrid ? (parent.width - width - 10) : 14
                 anchors.bottom: parent.bottom
                 anchors.bottomMargin: 10
@@ -273,8 +467,7 @@ Item {
                 color: favMouse.containsMouse ? "#D818191D" : "#A6141518"
                 border.width: 1
                 border.color: "#22FFFFFF"
-                opacity: (root.hovered && root.openProgress > 0.55) ? 1.0 : 0.0
-                visible: opacity > 0.02
+                opacity: (root.rawHovered && root.openProgress > 0.55) ? 1.0 : 0.0
                 Behavior on opacity { NumberAnimation { duration: 180 } }
 
                 SvgIcon {
@@ -299,10 +492,10 @@ Item {
 
         // =====================================================================
         // 2. LEFT JEWEL-CASE SPINE (hinged at RIGHT edge origin.x = spineWidth)
-        //    Rotates smoothly to -78 deg as cover opens; fades completely in flat grid
         // =====================================================================
         Item {
             id: spineFace
+            z: 3
             x: 0
             y: 0
             width: root.spineWidth
@@ -350,7 +543,6 @@ Item {
                     opacity: 0.90
                 }
 
-                // Subtle jewel-case shell seam lines
                 Rectangle {
                     anchors.top: parent.top; anchors.topMargin: 9
                     anchors.left: parent.left; anchors.right: parent.right
@@ -362,14 +554,13 @@ Item {
                     height: 1; color: "#1A000000"
                 }
 
-                // Centered vertical album title
                 Item {
                     anchors.top: parent.top
                     anchors.bottom: parent.bottom
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.topMargin: 15
-                    anchors.bottomMargin: root.isFavorite ? 26 : 14
+                    anchors.bottomMargin: (root.isFavorite || root.isPhysicalCd) ? 26 : 14
                     clip: true
 
                     Text {
@@ -390,13 +581,12 @@ Item {
                     anchors.horizontalCenter: parent.horizontalCenter
                     anchors.bottom: parent.bottom
                     anchors.bottomMargin: 11
-                    visible: root.isFavorite
-                    name: "star-filled"
+                    visible: root.isFavorite || root.isPhysicalCd
+                    name: root.isPhysicalCd ? "disc" : "star-filled"
                     size: 10
-                    color: "#F5C451"
+                    color: root.isPhysicalCd ? "#8CC4FF" : "#F5C451"
                 }
 
-                // Side-shadow darkening as spine turns into 3D side bevel
                 Rectangle {
                     anchors.fill: parent
                     radius: 2
@@ -413,13 +603,13 @@ Item {
         }
     }
 
-    // Minimalist Apple Music caption beneath the flat cover (smoothly fades in during grid mode)
+    // Minimalist Apple Music caption beneath the flat cover
     Column {
         x: 0
         y: root.gridCoverSize + 8
         width: root.gridCoverSize
         spacing: 2
-        opacity: root.gridProgress
+        opacity: root.gridProgress * root.metaReveal
         visible: opacity > 0.02
 
         Row {
@@ -427,7 +617,7 @@ Item {
             spacing: 5
 
             Text {
-                width: Math.min(implicitWidth, parent.width - (root.isFavorite ? 16 : 0))
+                width: Math.min(implicitWidth, parent.width - ((root.isFavorite || root.isPhysicalCd) ? 16 : 0))
                 text: root.title
                 color: "#F2F2F7"
                 font.pixelSize: 13
@@ -437,10 +627,10 @@ Item {
 
             SvgIcon {
                 anchors.verticalCenter: parent.verticalCenter
-                visible: root.isFavorite
-                name: "star-filled"
+                visible: root.isFavorite || root.isPhysicalCd
+                name: root.isPhysicalCd ? "disc" : "star-filled"
                 size: 10
-                color: "#F5C451"
+                color: root.isPhysicalCd ? "#8CC4FF" : "#F5C451"
             }
         }
 

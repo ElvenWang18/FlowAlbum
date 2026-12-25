@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(FlowAlbum VERSION 0.3.8 LANGUAGES CXX)
+project(FlowAlbum VERSION 0.4.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -34,10 +34,25 @@ qt_add_executable(FlowAlbum
     src/core/LibraryScanner.h
     src/core/LibraryScanner.cpp
     src/audio/SpscRingBuffer.h
+    src/audio/IAudioTrackSource.h
+    src/audio/PcmResampler44to48.h
     src/audio/BiquadEq.h
     src/audio/BiquadEq.cpp
     src/audio/GaplessAudioEngine.h
     src/audio/GaplessAudioEngine.cpp
+    src/cd/CdTypes.h
+    src/cd/CdDriveReader.h
+    src/cd/CdDriveReader.cpp
+    src/cd/CdDriveMonitor.h
+    src/cd/CdDriveMonitor.cpp
+    src/cd/CdDriveScheduler.h
+    src/cd/CdDriveScheduler.cpp
+    src/cd/CdTrackSource.h
+    src/cd/CdTrackSource.cpp
+    src/cd/CdMetadataLookup.h
+    src/cd/CdMetadataLookup.cpp
+    src/cd/CdRipper.h
+    src/cd/CdRipper.cpp
     src/lyrics/LyricTypes.h
     src/lyrics/LyricParser.h
     src/lyrics/LyricParser.cpp
@@ -50,6 +65,10 @@ qt_add_executable(FlowAlbum
     src/ui/AlbumListModel.cpp
     src/ui/TrackListModel.h
     src/ui/TrackListModel.cpp
+    src/ui/CdTrackListModel.h
+    src/ui/CdTrackListModel.cpp
+    src/ui/CdController.h
+    src/ui/CdController.cpp
     src/ui/LyricModel.h
     src/ui/LyricModel.cpp
     src/ui/EqController.h
@@ -75,14 +94,20 @@ qt_add_resources(FlowAlbum "flowalbum_icons"
     BASE "assets/icons"
     FILES
         assets/icons/app-icon.svg
+        assets/icons/arc-list.svg
         assets/icons/booklet.svg
+        assets/icons/cd-disc-art.svg
         assets/icons/chevron-down.svg
         assets/icons/chevron-left.svg
         assets/icons/chevron-right.svg
         assets/icons/desktop-lyrics.svg
+        assets/icons/disc.svg
         assets/icons/dual-output.svg
+        assets/icons/edit-tag.svg
+        assets/icons/eject.svg
         assets/icons/expand.svg
         assets/icons/filter.svg
+        assets/icons/flat-list.svg
         assets/icons/folder-plus.svg
         assets/icons/grid.svg
         assets/icons/heart-filled.svg
@@ -97,6 +122,7 @@ qt_add_resources(FlowAlbum "flowalbum_icons"
         assets/icons/play.svg
         assets/icons/prev.svg
         assets/icons/refresh.svg
+        assets/icons/rip.svg
         assets/icons/search.svg
         assets/icons/shelf.svg
         assets/icons/single-page.svg
@@ -127,11 +153,13 @@ qt_add_qml_module(FlowAlbum
         qml/theme/Theme.qml
         qml/components/SvgIcon.qml
         qml/components/CreamButton.qml
+        qml/components/OpticalDiscArt.qml
         qml/components/ThemeAtmosphere.qml
         qml/components/AlbumCard.qml
         qml/components/CdSpineItem.qml
         qml/components/AlbumShelfView.qml
         qml/components/AlbumDetailView.qml
+        qml/components/CdMetadataEditor.qml
         qml/components/PlayerBar.qml
         qml/components/FluidBackdrop.qml
         qml/components/StyledComboBox.qml
@@ -181,10 +209,21 @@ add_executable(FlowAlbumTests
     src/core/LibraryScanner.h
     src/core/LibraryScanner.cpp
     src/audio/SpscRingBuffer.h
+    src/audio/IAudioTrackSource.h
+    src/audio/PcmResampler44to48.h
     src/audio/BiquadEq.h
     src/audio/BiquadEq.cpp
     src/audio/GaplessAudioEngine.h
     src/audio/GaplessAudioEngine.cpp
+    src/cd/CdTypes.h
+    src/cd/CdDriveReader.h
+    src/cd/CdDriveReader.cpp
+    src/cd/CdDriveScheduler.h
+    src/cd/CdDriveScheduler.cpp
+    src/cd/CdTrackSource.h
+    src/cd/CdTrackSource.cpp
+    src/cd/CdRipper.h
+    src/cd/CdRipper.cpp
     src/lyrics/LyricTypes.h
     src/lyrics/LyricParser.h
     src/lyrics/LyricParser.cpp

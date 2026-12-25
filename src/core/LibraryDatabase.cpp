@@ -475,6 +475,8 @@ UiPreferences LibraryDatabase::loadUiPreferences() const {
             prefs.showRomaji = obj.value(QStringLiteral("showRomaji")).toBool(true);
             const QString mode = obj.value(QStringLiteral("albumViewMode")).toString(QStringLiteral("shelf"));
             prefs.albumViewMode = (mode == QStringLiteral("grid")) ? QStringLiteral("grid") : QStringLiteral("shelf");
+            const QString layout = obj.value(QStringLiteral("detailTrackLayout")).toString(QStringLiteral("arc"));
+            prefs.detailTrackLayout = (layout == QStringLiteral("flat")) ? QStringLiteral("flat") : QStringLiteral("arc");
             const QString theme = obj.value(QStringLiteral("themeId")).toString(QStringLiteral("classic"));
             if (theme == QStringLiteral("christmas") || theme == QStringLiteral("halloween") ||
                 theme == QStringLiteral("sakura") || theme == QStringLiteral("ocean")) {
@@ -498,6 +500,7 @@ bool LibraryDatabase::saveUiPreferences(const UiPreferences& prefs) {
     obj.insert(QStringLiteral("showTranslation"), prefs.showTranslation);
     obj.insert(QStringLiteral("showRomaji"), prefs.showRomaji);
     obj.insert(QStringLiteral("albumViewMode"), prefs.albumViewMode);
+    obj.insert(QStringLiteral("detailTrackLayout"), prefs.detailTrackLayout);
     obj.insert(QStringLiteral("themeId"), prefs.themeId);
 
     QMutexLocker locker(&m_mutex);
