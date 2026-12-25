@@ -22,6 +22,7 @@ Window {
     property bool nowPlayingOpen: false
     property bool searchBarOpen: false
     property bool eqPanelOpen: false
+    property bool outputPanelOpen: false
 
     readonly property bool isMaximized: visibility === Window.Maximized
 
@@ -72,7 +73,10 @@ Window {
             }
 
             if (event.key === Qt.Key_Escape) {
-                if (mainWindow.eqPanelOpen) {
+                if (mainWindow.outputPanelOpen) {
+                    mainWindow.outputPanelOpen = false
+                    event.accepted = true
+                } else if (mainWindow.eqPanelOpen) {
                     mainWindow.eqPanelOpen = false
                     event.accepted = true
                 } else if (mainWindow.nowPlayingOpen) {
@@ -100,7 +104,12 @@ Window {
                 appController.toggleMute()
                 event.accepted = true
             } else if (event.key === Qt.Key_E) {
+                mainWindow.outputPanelOpen = false
                 mainWindow.eqPanelOpen = !mainWindow.eqPanelOpen
+                event.accepted = true
+            } else if (event.key === Qt.Key_O) {
+                mainWindow.eqPanelOpen = false
+                mainWindow.outputPanelOpen = !mainWindow.outputPanelOpen
                 event.accepted = true
             } else if (event.key === Qt.Key_F || event.key === Qt.Key_L) {
                 if (appController.hasActivePlayback) {
@@ -709,8 +718,29 @@ Window {
                             mainWindow.nowPlayingOpen = true
                         }
                     }
-                    onEqRequested: mainWindow.eqPanelOpen = !mainWindow.eqPanelOpen
+                    onEqRequested: {
+                        mainWindow.outputPanelOpen = false
+                        mainWindow.eqPanelOpen = !mainWindow.eqPanelOpen
+                    }
+                    onAudioOutputRequested: {
+                        mainWindow.eqPanelOpen = false
+                        mainWindow.outputPanelOpen = !mainWindow.outputPanelOpen
+                    }
                 }
+            }
+        }
+
+        // WASAPI Device Switching, Exclusive Mode & Dual Simultaneous Output Router
+        AudioOutputPanel {
+            id: audioOutputPanel
+            anchors.fill: parent
+            z: 66
+            opened: mainWindow.outputPanelOpen
+            onCloseRequested: mainWindow.outputPanelOpen = false
+            onOpenEqForChannel: function(ch) {
+                eqController.editingChannel = ch
+                mainWindow.outputPanelOpen = false
+                mainWindow.eqPanelOpen = true
             }
         }
 

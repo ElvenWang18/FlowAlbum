@@ -1,5 +1,6 @@
 #include "audio/BiquadEq.h"
 #include "audio/GaplessAudioEngine.h"
+#include "audio/SpscRingBuffer.h"
 #include "core/BookletScanner.h"
 #include "core/ColorExtractor.h"
 #include "core/LibraryDatabase.h"
@@ -7,6 +8,7 @@
 #include "core/MetadataReader.h"
 #include "lyrics/LyricParser.h"
 #include "ui/AlbumListModel.h"
+#include "ui/AudioOutputController.h"
 #include "ui/EqController.h"
 #include "ui/LyricModel.h"
 
@@ -490,8 +492,44 @@ int main(int argc, char* argv[]) {
         CHECK(eqCtrlReloaded.enabled() && eqCtrlReloaded.mode() == QStringLiteral("peq") &&
               eqCtrlReloaded.activePreset() == QStringLiteral("TestHeadphone"),
               "EqController persisted & restored from SQLite");
+
+        // 12. Dual-channel independent EQ A vs B & persistence
+        eqCtrlReloaded.applyPresetToChannel(1, QStringLiteral("温润人声"));
+        eqCtrlReloaded.saveNow();
+
+        ui::EqController eqDualReload(eqEngine);
+        eqDualReload.initialize(&db);
+        CHECK(eqDualReload.primaryPresetName() == QStringLiteral("TestHeadphone"), "Channel A EQ preserved");
+        CHECK(eqDualReload.secondaryPresetName() == QStringLiteral("温润人声") && eqDualReload.secondaryEnabled(),
+              "Channel B independent EQ persisted & restored");
+
+        // 13. Wait-free SPSC stereo ring buffer wrap-around integrity test
+        audio::SpscStereoRingBuffer<64> ring;
+        std::vector<float> src(48 * 2), dst(48 * 2);
+        for (int i = 0; i < 48 * 2; ++i) src[i] = static_cast<float>(i) * 0.1f;
+        CHECK(ring.writeFrames(src.data(), 48) == 48 && ring.availableToRead() == 48, "SPSC write 48 frames");
+        CHECK(ring.readFrames(dst.data(), 32) == 32 && ring.availableToRead() == 16, "SPSC partial read 32");
+        CHECK(ring.writeFrames(src.data(), 40) == 40 && ring.availableToRead() == 56, "SPSC wrap-around write 40");
+        CHECK(ring.skipFrames(16) == 16 && ring.availableToRead() == 40, "SPSC drift skip 16");
+        std::vector<float> tail(40 * 2);
+        CHECK(ring.readFrames(tail.data(), 40) == 40 && std::abs(tail[0] - src[0]) < 1e-5f &&
+              std::abs(tail[79] - src[79]) < 1e-5f, "SPSC wrap-around data exact");
+
+        // 14. AudioOutputController device enumeration & SQLite config round-trip
+        ui::AudioOutputController outCtrl(eqEngine);
+        outCtrl.initialize(&db);
+        CHECK(!outCtrl.deviceNames().isEmpty(), "WASAPI deviceNames includes default");
+        outCtrl.setSecondaryVolume(0.65);
+        outCtrl.setSecondaryDelayMs(45);
+        outCtrl.saveNow();
+
+        ui::AudioOutputController outCtrlReload(eqEngine);
+        outCtrlReload.initialize(&db);
+        CHECK(std::abs(outCtrlReload.secondaryVolume() - 0.65) < 0.01 && outCtrlReload.secondaryDelayMs() == 45,
+              "AudioOutputController secondary volume & delay persisted");
+        eqEngine.shutdown();
     }
 
-    std::cout << "[PASS] All AlbumPlayer V0.3 EQ & core checks passed!" << std::endl;
+    std::cout << "[PASS] All FlowAlbum V0.3.8 dual-output router, EQ & core checks passed!" << std::endl;
     return 0;
 }

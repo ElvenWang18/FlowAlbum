@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(FlowAlbum VERSION 0.3.5 LANGUAGES CXX)
+project(FlowAlbum VERSION 0.3.8 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -33,6 +33,7 @@ qt_add_executable(FlowAlbum
     src/core/LibraryDatabase.cpp
     src/core/LibraryScanner.h
     src/core/LibraryScanner.cpp
+    src/audio/SpscRingBuffer.h
     src/audio/BiquadEq.h
     src/audio/BiquadEq.cpp
     src/audio/GaplessAudioEngine.h
@@ -53,6 +54,8 @@ qt_add_executable(FlowAlbum
     src/ui/LyricModel.cpp
     src/ui/EqController.h
     src/ui/EqController.cpp
+    src/ui/AudioOutputController.h
+    src/ui/AudioOutputController.cpp
     src/ui/WindowHelper.h
     src/ui/WindowHelper.cpp
     src/ui/AppController.h
@@ -77,6 +80,7 @@ qt_add_resources(FlowAlbum "flowalbum_icons"
         assets/icons/chevron-left.svg
         assets/icons/chevron-right.svg
         assets/icons/desktop-lyrics.svg
+        assets/icons/dual-output.svg
         assets/icons/expand.svg
         assets/icons/filter.svg
         assets/icons/folder-plus.svg
@@ -87,6 +91,7 @@ qt_add_resources(FlowAlbum "flowalbum_icons"
         assets/icons/lyrics.svg
         assets/icons/music-note.svg
         assets/icons/next.svg
+        assets/icons/output-device.svg
         assets/icons/palette.svg
         assets/icons/pause.svg
         assets/icons/play.svg
@@ -134,6 +139,7 @@ qt_add_qml_module(FlowAlbum
         qml/components/DesktopLyricWindow.qml
         qml/components/BookletLightbox.qml
         qml/components/EqPanel.qml
+        qml/components/AudioOutputPanel.qml
 )
 
 target_include_directories(FlowAlbum PRIVATE
@@ -174,6 +180,7 @@ add_executable(FlowAlbumTests
     src/core/LibraryDatabase.cpp
     src/core/LibraryScanner.h
     src/core/LibraryScanner.cpp
+    src/audio/SpscRingBuffer.h
     src/audio/BiquadEq.h
     src/audio/BiquadEq.cpp
     src/audio/GaplessAudioEngine.h
@@ -187,6 +194,8 @@ add_executable(FlowAlbumTests
     src/ui/LyricModel.cpp
     src/ui/EqController.h
     src/ui/EqController.cpp
+    src/ui/AudioOutputController.h
+    src/ui/AudioOutputController.cpp
 )
 target_include_directories(FlowAlbumTests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src

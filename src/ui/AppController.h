@@ -5,6 +5,7 @@
 #include "core/LibraryScanner.h"
 #include "lyrics/LyricService.h"
 #include "ui/AlbumListModel.h"
+#include "ui/AudioOutputController.h"
 #include "ui/EqController.h"
 #include "ui/LyricModel.h"
 #include "ui/TrackListModel.h"
@@ -29,6 +30,7 @@ class AppController : public QObject {
     Q_PROPERTY(TrackListModel* trackModel READ trackModel CONSTANT)
     Q_PROPERTY(LyricModel* lyricModel READ lyricModel CONSTANT)
     Q_PROPERTY(EqController* eqController READ eqController CONSTANT)
+    Q_PROPERTY(AudioOutputController* audioOutputController READ audioOutputController CONSTANT)
     Q_PROPERTY(WindowHelper* windowHelper READ windowHelper CONSTANT)
 
     // Library & scan state
@@ -108,6 +110,7 @@ public:
     TrackListModel* trackModel() { return &m_trackModel; }
     LyricModel* lyricModel() { return &m_lyricModel; }
     EqController* eqController() { return &m_eqController; }
+    AudioOutputController* audioOutputController() { return &m_audioOutputController; }
     WindowHelper* windowHelper() { return &m_windowHelper; }
 
     bool isScanning() const { return m_isScanning; }
@@ -239,6 +242,7 @@ private:
     TrackListModel m_trackModel;
     LyricModel m_lyricModel;
     EqController m_eqController{m_audioEngine, this};
+    AudioOutputController m_audioOutputController{m_audioEngine, this};
     WindowHelper m_windowHelper;
 
     core::AlbumInfo m_selectedAlbum;

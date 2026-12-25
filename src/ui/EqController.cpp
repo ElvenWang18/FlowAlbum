@@ -59,13 +59,37 @@ QVector<audio::PeqBandConfig> peqFromJson(const QJsonArray& arr) {
     return bands;
 }
 
+QJsonObject eqStateToJson(const audio::EqState& st) {
+    QJsonObject obj;
+    obj.insert(QStringLiteral("enabled"), st.enabled);
+    obj.insert(QStringLiteral("mode"), st.mode == audio::EqMode::Parametric ? QStringLiteral("peq") : QStringLiteral("geq"));
+    obj.insert(QStringLiteral("preampDb"), st.preampDb);
+    obj.insert(QStringLiteral("activePreset"), st.activePreset);
+    obj.insert(QStringLiteral("geqGains"), geqToJson(st.geqGainsDb));
+    obj.insert(QStringLiteral("peqBands"), peqToJson(st.peqBands));
+    return obj;
+}
+
+void eqStateFromJson(const QJsonObject& obj, audio::EqState& st) {
+    st.enabled = obj.value(QStringLiteral("enabled")).toBool(false);
+    st.mode = (obj.value(QStringLiteral("mode")).toString() == QStringLiteral("peq"))
+                  ? audio::EqMode::Parametric
+                  : audio::EqMode::Graphic10;
+    st.preampDb = std::clamp(obj.value(QStringLiteral("preampDb")).toDouble(0.0), -12.0, 6.0);
+    st.activePreset = obj.value(QStringLiteral("activePreset")).toString(QStringLiteral("平直原音"));
+    st.geqGainsDb = geqFromJson(obj.value(QStringLiteral("geqGains")).toArray());
+    const auto loadedPeq = peqFromJson(obj.value(QStringLiteral("peqBands")).toArray());
+    st.peqBands = loadedPeq.isEmpty() ? audio::BiquadEq::defaultPeqBands() : loadedPeq;
+}
+
 } // namespace
 
 EqController::EqController(audio::GaplessAudioEngine& engine, QObject* parent)
     : QObject(parent)
     , m_engine(engine)
     , m_builtInPresets(audio::BiquadEq::builtInPresets()) {
-    m_state.peqBands = audio::BiquadEq::defaultPeqBands();
+    m_statePrimary.peqBands = audio::BiquadEq::defaultPeqBands();
+    m_stateSecondary.peqBands = audio::BiquadEq::defaultPeqBands();
     recomputeCurve();
 
     m_saveTimer.setSingleShot(true);
@@ -76,52 +100,70 @@ EqController::EqController(audio::GaplessAudioEngine& engine, QObject* parent)
 void EqController::initialize(core::LibraryDatabase* db) {
     m_db = db;
     loadFromDatabase();
-    m_engine.applyEqState(m_state);
+    m_engine.applyEqState(m_statePrimary);
+    m_engine.applySecondaryEqState(m_stateSecondary);
     recomputeCurve();
     emit presetsChanged();
     emit stateChanged();
 }
 
-void EqController::setEnabled(bool enabled) {
-    if (m_state.enabled == enabled) {
+void EqController::setEditingChannel(int channel) {
+    const int clamped = (channel == 1) ? 1 : 0;
+    if (m_editingChannel == clamped) {
         return;
     }
-    m_state.enabled = enabled;
+    m_editingChannel = clamped;
+    recomputeCurve();
+    emit stateChanged();
+}
+
+void EqController::setEnabled(bool enabled) {
+    auto& st = activeState();
+    if (st.enabled == enabled) {
+        return;
+    }
+    st.enabled = enabled;
     applyAndNotify(false);
 }
 
 QString EqController::mode() const {
-    return (m_state.mode == audio::EqMode::Parametric) ? QStringLiteral("peq") : QStringLiteral("geq");
+    return (activeState().mode == audio::EqMode::Parametric) ? QStringLiteral("peq") : QStringLiteral("geq");
 }
 
 void EqController::setMode(const QString& mode) {
+    auto& st = activeState();
     const auto next = (mode == QStringLiteral("peq")) ? audio::EqMode::Parametric : audio::EqMode::Graphic10;
-    if (m_state.mode == next) {
+    if (st.mode == next) {
         return;
     }
-    m_state.mode = next;
-    if (m_state.peqBands.isEmpty()) {
-        m_state.peqBands = audio::BiquadEq::defaultPeqBands();
+    st.mode = next;
+    if (st.peqBands.isEmpty()) {
+        st.peqBands = audio::BiquadEq::defaultPeqBands();
     }
     applyAndNotify(false);
 }
 
 void EqController::setPreampDb(double db) {
+    auto& st = activeState();
     const double clamped = std::clamp(db, -12.0, 6.0);
-    if (std::abs(m_state.preampDb - clamped) < 0.01) {
+    if (std::abs(st.preampDb - clamped) < 0.01) {
         return;
     }
-    m_state.preampDb = clamped;
+    st.preampDb = clamped;
     applyAndNotify(true);
 }
 
-bool EqController::activePresetBuiltIn() const {
+bool EqController::isBuiltInName(const QString& name) const {
     for (const auto& p : m_builtInPresets) {
-        if (p.name == m_state.activePreset) {
+        if (p.name == name) {
             return true;
         }
     }
-    return m_state.activePreset == QStringLiteral("自定义");
+    return name == QStringLiteral("自定义");
+}
+
+bool EqController::activePresetBuiltIn() const {
+    return isBuiltInName(activeState().activePreset);
 }
 
 QStringList EqController::presetNames() const {
@@ -152,16 +194,17 @@ QVariantList EqController::geqFrequencies() const {
 QVariantList EqController::geqGains() const {
     QVariantList list;
     list.reserve(10);
-    for (double g : m_state.geqGainsDb) {
+    for (double g : activeState().geqGainsDb) {
         list.push_back(g);
     }
     return list;
 }
 
 QVariantList EqController::peqBands() const {
+    const auto& bands = activeState().peqBands;
     QVariantList list;
-    list.reserve(m_state.peqBands.size());
-    for (const auto& b : m_state.peqBands) {
+    list.reserve(bands.size());
+    for (const auto& b : bands) {
         QVariantMap m;
         m.insert(QStringLiteral("enabled"), b.enabled);
         m.insert(QStringLiteral("type"), static_cast<int>(b.type));
@@ -177,19 +220,21 @@ void EqController::setGeqBandGain(int index, double gainDb) {
     if (index < 0 || index >= audio::BiquadEq::kGeqBands) {
         return;
     }
+    auto& st = activeState();
     const double clamped = std::clamp(gainDb, -12.0, 12.0);
-    if (std::abs(m_state.geqGainsDb[index] - clamped) < 0.01) {
+    if (std::abs(st.geqGainsDb[index] - clamped) < 0.01) {
         return;
     }
-    m_state.geqGainsDb[index] = clamped;
+    st.geqGainsDb[index] = clamped;
     applyAndNotify(true);
 }
 
 void EqController::setPeqBand(int index, bool enabled, int type, double freqHz, double gainDb, double q) {
-    if (index < 0 || index >= m_state.peqBands.size()) {
+    auto& bands = activeState().peqBands;
+    if (index < 0 || index >= bands.size()) {
         return;
     }
-    auto& b = m_state.peqBands[index];
+    auto& b = bands[index];
     b.enabled = enabled;
     b.type = static_cast<audio::FilterType>(std::clamp(type, 0, 4));
     b.freqHz = std::clamp(freqHz, 20.0, 20000.0);
@@ -199,7 +244,8 @@ void EqController::setPeqBand(int index, bool enabled, int type, double freqHz, 
 }
 
 void EqController::addPeqBand() {
-    if (m_state.peqBands.size() >= audio::BiquadEq::kMaxCascadeBands) {
+    auto& bands = activeState().peqBands;
+    if (bands.size() >= audio::BiquadEq::kMaxCascadeBands) {
         setStatus(QStringLiteral("已达最大 16 段上限"));
         return;
     }
@@ -209,30 +255,42 @@ void EqController::addPeqBand() {
     b.freqHz = 1000.0;
     b.gainDb = 0.0;
     b.q = 1.41;
-    m_state.peqBands.push_back(b);
+    bands.push_back(b);
     applyAndNotify(true);
 }
 
 void EqController::removePeqBand(int index) {
-    if (index < 0 || index >= m_state.peqBands.size() || m_state.peqBands.size() <= 1) {
+    auto& bands = activeState().peqBands;
+    if (index < 0 || index >= bands.size() || bands.size() <= 1) {
         return;
     }
-    m_state.peqBands.removeAt(index);
+    bands.removeAt(index);
     applyAndNotify(true);
 }
 
 void EqController::applyPreset(const QString& name) {
-    auto applyFrom = [this](const audio::EqPreset& p) {
-        m_state.mode = p.mode;
-        m_state.preampDb = p.preampDb;
-        m_state.geqGainsDb = p.geqGainsDb;
+    applyPresetToChannel(m_editingChannel, name);
+}
+
+void EqController::applyPresetToChannel(int channel, const QString& name) {
+    const int ch = (channel == 1) ? 1 : 0;
+    auto applyFrom = [this, ch](const audio::EqPreset& p) {
+        auto& st = stateFor(ch);
+        st.mode = p.mode;
+        st.preampDb = p.preampDb;
+        st.geqGainsDb = p.geqGainsDb;
         if (!p.peqBands.isEmpty()) {
-            m_state.peqBands = p.peqBands;
+            st.peqBands = p.peqBands;
         }
-        m_state.activePreset = p.name;
-        m_state.enabled = true;
-        applyAndNotify(false);
-        setStatus(QStringLiteral("已应用：%1").arg(p.name));
+        st.activePreset = p.name;
+        st.enabled = true;
+        pushChannelToEngine(ch);
+        if (ch == m_editingChannel) {
+            recomputeCurve();
+        }
+        emit stateChanged();
+        scheduleSave();
+        setStatus(QStringLiteral("通道 %1 已应用：%2").arg(ch == 0 ? QStringLiteral("A") : QStringLiteral("B"), p.name));
     };
 
     for (const auto& p : m_builtInPresets) {
@@ -249,6 +307,21 @@ void EqController::applyPreset(const QString& name) {
     }
 }
 
+void EqController::setChannelEnabled(int channel, bool enabled) {
+    const int ch = (channel == 1) ? 1 : 0;
+    auto& st = stateFor(ch);
+    if (st.enabled == enabled) {
+        return;
+    }
+    st.enabled = enabled;
+    pushChannelToEngine(ch);
+    if (ch == m_editingChannel) {
+        recomputeCurve();
+    }
+    emit stateChanged();
+    scheduleSave();
+}
+
 void EqController::saveCustomPreset(const QString& name) {
     const QString trimmed = name.trimmed();
     if (trimmed.isEmpty()) {
@@ -261,13 +334,14 @@ void EqController::saveCustomPreset(const QString& name) {
         }
     }
 
+    auto& st = activeState();
     audio::EqPreset p;
     p.name = trimmed;
     p.builtIn = false;
-    p.mode = m_state.mode;
-    p.preampDb = m_state.preampDb;
-    p.geqGainsDb = m_state.geqGainsDb;
-    p.peqBands = m_state.peqBands;
+    p.mode = st.mode;
+    p.preampDb = st.preampDb;
+    p.geqGainsDb = st.geqGainsDb;
+    p.peqBands = st.peqBands;
 
     bool updated = false;
     for (auto& cp : m_customPresets) {
@@ -281,7 +355,7 @@ void EqController::saveCustomPreset(const QString& name) {
         m_customPresets.push_back(p);
     }
 
-    m_state.activePreset = trimmed;
+    st.activePreset = trimmed;
     emit presetsChanged();
     applyAndNotify(false);
     saveNow();
@@ -292,8 +366,11 @@ void EqController::deleteCustomPreset(const QString& name) {
     for (int i = 0; i < m_customPresets.size(); ++i) {
         if (m_customPresets[i].name == name) {
             m_customPresets.removeAt(i);
-            if (m_state.activePreset == name) {
-                m_state.activePreset = QStringLiteral("自定义");
+            if (m_statePrimary.activePreset == name) {
+                m_statePrimary.activePreset = QStringLiteral("自定义");
+            }
+            if (m_stateSecondary.activePreset == name) {
+                m_stateSecondary.activePreset = QStringLiteral("自定义");
             }
             emit presetsChanged();
             emit stateChanged();
@@ -305,13 +382,14 @@ void EqController::deleteCustomPreset(const QString& name) {
 }
 
 void EqController::resetFlat() {
-    m_state.preampDb = 0.0;
-    if (m_state.mode == audio::EqMode::Graphic10) {
-        m_state.geqGainsDb = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    auto& st = activeState();
+    st.preampDb = 0.0;
+    if (st.mode == audio::EqMode::Graphic10) {
+        st.geqGainsDb = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
     } else {
-        m_state.peqBands = audio::BiquadEq::defaultPeqBands();
+        st.peqBands = audio::BiquadEq::defaultPeqBands();
     }
-    m_state.activePreset = QStringLiteral("平直原音");
+    st.activePreset = QStringLiteral("平直原音");
     applyAndNotify(false);
     setStatus(QStringLiteral("已归零至平直响应"));
 }
@@ -324,33 +402,43 @@ bool EqController::importAutoEqText(const QString& text, const QString& presetNa
         return false;
     }
 
-    m_state.enabled = true;
-    m_state.mode = audio::EqMode::Parametric;
-    m_state.preampDb = preamp;
-    m_state.peqBands = bands;
+    auto& st = activeState();
+    st.enabled = true;
+    st.mode = audio::EqMode::Parametric;
+    st.preampDb = preamp;
+    st.peqBands = bands;
 
     if (!presetName.trimmed().isEmpty()) {
         saveCustomPreset(presetName.trimmed());
     } else {
-        m_state.activePreset = QStringLiteral("AutoEQ 导入");
+        st.activePreset = QStringLiteral("AutoEQ 导入");
         applyAndNotify(false);
     }
     setStatus(QStringLiteral("已导入 %1 段 PEQ（Preamp %2 dB）").arg(bands.size()).arg(preamp, 0, 'f', 1));
     return true;
 }
 
-void EqController::applyAndNotify(bool markCustom) {
-    if (markCustom && activePresetBuiltIn()) {
-        m_state.activePreset = QStringLiteral("自定义");
+void EqController::pushChannelToEngine(int channel) {
+    if (channel == 1) {
+        m_engine.applySecondaryEqState(m_stateSecondary);
+    } else {
+        m_engine.applyEqState(m_statePrimary);
     }
-    m_engine.applyEqState(m_state);
+}
+
+void EqController::applyAndNotify(bool markCustom) {
+    auto& st = activeState();
+    if (markCustom && isBuiltInName(st.activePreset)) {
+        st.activePreset = QStringLiteral("自定义");
+    }
+    pushChannelToEngine(m_editingChannel);
     recomputeCurve();
     emit stateChanged();
     scheduleSave();
 }
 
 void EqController::recomputeCurve() {
-    const auto curve = audio::BiquadEq::computeMagnitudeCurveDb(m_state, 48000.0, 128);
+    const auto curve = audio::BiquadEq::computeMagnitudeCurveDb(activeState(), 48000.0, 128);
     m_curvePoints.clear();
     m_curvePoints.reserve(curve.size());
     for (double db : curve) {
@@ -366,13 +454,8 @@ void EqController::saveNow() {
     if (!m_db) {
         return;
     }
-    QJsonObject root;
-    root.insert(QStringLiteral("enabled"), m_state.enabled);
-    root.insert(QStringLiteral("mode"), mode());
-    root.insert(QStringLiteral("preampDb"), m_state.preampDb);
-    root.insert(QStringLiteral("activePreset"), m_state.activePreset);
-    root.insert(QStringLiteral("geqGains"), geqToJson(m_state.geqGainsDb));
-    root.insert(QStringLiteral("peqBands"), peqToJson(m_state.peqBands));
+    QJsonObject root = eqStateToJson(m_statePrimary);
+    root.insert(QStringLiteral("secondary"), eqStateToJson(m_stateSecondary));
 
     QJsonArray customs;
     for (const auto& p : m_customPresets) {
@@ -403,15 +486,11 @@ void EqController::loadFromDatabase() {
         return;
     }
     const QJsonObject obj = doc.object();
-    m_state.enabled = obj.value(QStringLiteral("enabled")).toBool(false);
-    m_state.mode = (obj.value(QStringLiteral("mode")).toString() == QStringLiteral("peq"))
-                       ? audio::EqMode::Parametric
-                       : audio::EqMode::Graphic10;
-    m_state.preampDb = std::clamp(obj.value(QStringLiteral("preampDb")).toDouble(0.0), -12.0, 6.0);
-    m_state.activePreset = obj.value(QStringLiteral("activePreset")).toString(QStringLiteral("平直原音"));
-    m_state.geqGainsDb = geqFromJson(obj.value(QStringLiteral("geqGains")).toArray());
-    const auto loadedPeq = peqFromJson(obj.value(QStringLiteral("peqBands")).toArray());
-    m_state.peqBands = loadedPeq.isEmpty() ? audio::BiquadEq::defaultPeqBands() : loadedPeq;
+    eqStateFromJson(obj, m_statePrimary);
+
+    if (obj.value(QStringLiteral("secondary")).isObject()) {
+        eqStateFromJson(obj.value(QStringLiteral("secondary")).toObject(), m_stateSecondary);
+    }
 
     m_customPresets.clear();
     for (const auto& pv : obj.value(QStringLiteral("customPresets")).toArray()) {

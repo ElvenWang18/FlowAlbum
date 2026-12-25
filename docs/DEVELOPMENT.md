@@ -1,7 +1,7 @@
-# Album Player · 开发文档（Development Guide）
+# FlowAlbum · 开发文档（Development Guide）
 
-> **当前版本**：`v0.2.5`  
-> **技术栈**：C++20 · Qt 6.8.3（QML / Qt Quick / QtSvg / ShaderTools / Sql / Network / Concurrent）· `miniaudio`（Windows WASAPI）· SQLite · GLSL 440
+> **当前版本**：`v0.3.8-audio-router`  
+> **技术栈**：C++20 · Qt 6.8.3（QML / Qt Quick / QtSvg / ShaderTools / Sql / Network / Concurrent）· `miniaudio`（Windows WASAPI Shared / Exclusive 双路由）· SQLite · GLSL 440
 
 本文档面向后续持续迭代（V0.3 专业双模式 EQ 与双人独立输出、V0.4 实体 CD 直放与无损抓轨）及 C++20 / Qt 6 学习参考，系统记录本项目的环境搭建、目录架构、核心模块原理、构建测试流程与关键工程约定。
 
@@ -111,7 +111,10 @@ album-player/
 - **0 ms 真无缝播放**：引擎采用 Pull Model 连续回调流（统一输出 `48000 Hz / float32 / Stereo`），每次切歌后提前在主线程打开下一首的 `ma_decoder`（`m_nextDecoder`）。当实时回调 `renderAudio()` 读到当前解码器 EOF 时，**在同一回调缓冲周期内**直接无缝切换指针至 `m_nextDecoder` 继续输出样本，旧解码器交由 `m_retiredDecoder` 延后在主线程安全释放，彻底避免实时音频线程堆释放卡顿。
 - **De-click 微淡入淡出与感知音量**：仅对用户主动触发的暂停、恢复与 Seek 施加约 `15 ms` 极短线性包络消除爆音（**自然跨曲目 Gapless 严禁加淡化**）；音量使用逐采样平滑的三次方感知曲线（`vol^3`），夜晚小音量精细柔和无拉链噪点。
 - **无锁 SeqLock 音频时钟**：音频线程写入 `(m_anchorFrame, m_anchorSteadyNs)` 并递增 `m_clockSeq` 奇偶版本；UI 线程通过 `interpolatedPositionMs()` 乐观无锁读取并做最大 `40 ms` 安全外推，配合 QML `FrameAnimation` 仅在沉浸歌词页或桌面小窗可见且播放时以显示器 VSync 刷新逐字扫光，空闲时 `0%` 额外 CPU 唤醒。
-- **V0.3 预留切入点**：`GaplessAudioEngine::processDsp()` 注释处即为未来自研 **Biquad 级联滤波器（10 段 GEQ + PEQ）** 与多端点独立环形缓冲路由的直接挂载点。
+- **V0.3 双路独立 DSP 与多设备 WASAPI 路由（已落地）**：
+  - `src/audio/BiquadEq.h/.cpp`：纯 C++20 RBJ 二阶 IIR 级联均衡器（Direct Form II Transposed），三缓冲无锁系数切换，支持 10 段 GEQ、最多 16 段参数化 PEQ、128 点实时对数频响曲线计算与 AutoEQ 文本导入。
+  - `src/audio/SpscRingBuffer.h`：32768 帧（~682 ms）无锁单生产者单消费者环形缓冲，在主设备 A 解码并施加 De-click 后、施加通道 A EQ/音量之前分流纯净 PCM 给副设备 B。
+  - **WASAPI 独占与双人同步**：单路支持 `ma_share_mode_exclusive`（不支持或被占用时自动优雅回退 `ma_share_mode_shared` 并回报提示）；双人同时输出时通道 A 与通道 B 各自运行独立 `BiquadEq` 与独立感知音量，副路带 `0~250 ms` 延迟补偿与时钟漂移自动稳压保护。
 
 ### 3.2 多格式歌词引擎与四级异步检索（`src/lyrics/`）
 - **解析覆盖**：`LyricParser` 支持 UTF-8/UTF-16/系统编码自动解码；解析标准 `.lrc`（含 `[offset:]`、多时间戳展开、同时间戳双语与罗马音智能合并）、增强逐字 `.elrc`（`<mm:ss.xx>`）以及 Apple Music `.ttml`（`QXmlStreamReader` 解析逐字 `<span>`、`<iTunesMetadata>` 的翻译/罗马音与 `ttm:role="x-translation"/"x-roman"`）；长前奏/长间奏自动插入 `isInterlude` 呼吸占位行。

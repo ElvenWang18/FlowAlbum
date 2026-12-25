@@ -8,6 +8,7 @@ Rectangle {
 
     signal immersiveRequested()
     signal eqRequested()
+    signal audioOutputRequested()
 
     property color dockColor: "#F2161619"
     property color accentColor: "#F2F2F7"
@@ -307,11 +308,22 @@ Rectangle {
             }
 
             CreamButton {
+                iconName: audioOutputController.dualOutputActive ? "dual-output" : "output-device"
+                label: "音频输出"
+                iconSize: 15
+                active: audioOutputController.exclusiveActive || audioOutputController.dualOutputActive
+                hasBadgeDot: audioOutputController.exclusiveActive || audioOutputController.dualOutputActive
+                badgeColor: audioOutputController.exclusiveActive ? "#E8C372" : "#8CC4FF"
+                groupState: playerCreamGroup
+                onClicked: root.audioOutputRequested()
+            }
+
+            CreamButton {
                 iconName: "tune"
                 label: "均衡器"
                 iconSize: 15
-                active: eqController.enabled
-                hasBadgeDot: eqController.enabled
+                active: eqController.anyChannelEnabled
+                hasBadgeDot: eqController.anyChannelEnabled
                 badgeColor: appController.playingAccentColor
                 groupState: playerCreamGroup
                 onClicked: root.eqRequested()

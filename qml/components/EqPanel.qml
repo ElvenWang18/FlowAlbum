@@ -83,6 +83,61 @@ Item {
                     font.weight: Font.DemiBold
                 }
 
+                // Channel A / B selector (shown when dual output is enabled or editing channel B)
+                Rectangle {
+                    visible: audioOutputController.dualOutputEnabled || eqController.editingChannel === 1
+                    width: 108
+                    height: 28
+                    radius: 8
+                    color: "#16FFFFFF"
+                    border.width: 1
+                    border.color: "#1AFFFFFF"
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.margins: 2
+                        spacing: 2
+
+                        Rectangle {
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            radius: 6
+                            color: eqController.editingChannel === 0 ? "#2EFFFFFF" : "transparent"
+                            Text {
+                                anchors.centerIn: parent
+                                text: "通道 A"
+                                color: eqController.editingChannel === 0 ? "#FFFFFF" : "#9A9AA2"
+                                font.pixelSize: 11
+                                font.weight: Font.Medium
+                            }
+                            MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: eqController.editingChannel = 0
+                            }
+                        }
+
+                        Rectangle {
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            radius: 6
+                            color: eqController.editingChannel === 1 ? "#2EFFFFFF" : "transparent"
+                            Text {
+                                anchors.centerIn: parent
+                                text: "通道 B"
+                                color: eqController.editingChannel === 1 ? "#8CC4FF" : "#9A9AA2"
+                                font.pixelSize: 11
+                                font.weight: Font.Medium
+                            }
+                            MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: eqController.editingChannel = 1
+                            }
+                        }
+                    }
+                }
+
                 // GEQ / PEQ segmented switcher
                 Rectangle {
                     width: 128
