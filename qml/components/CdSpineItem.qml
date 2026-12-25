@@ -17,18 +17,35 @@ Item {
     property int itemIndex: 0
     property string viewMode: "shelf" // "shelf" | "grid"
 
-    // V0.4 Physical CD & Hover Disc-Peek properties
+    // V0.4 Physical CD, Hover Disc-Peek & Active-Playback Resting-Case properties
     property bool isPhysicalCd: false
     property int insertSequence: 0
     property bool ejecting: false
     property bool isRightNeighborOfHovered: false
     property real edgeShiftX: 0
+    property bool isCurrentlyPlaying: false
+    property bool isActivelyPlayingAudio: false
+    property bool heroHidden: false
 
-    signal opened(var albumId)
+    signal opened(var albumId, var heroRect)
     signal playRequested(var albumId)
     signal favoriteToggled(var albumId)
     signal shelfHoverChanged(bool hovered)
     signal gridHoverChanged(bool hovered)
+
+    function getHeroWindowRect() {
+        var pt = coverLeaf.mapToItem(null, 0, 0)
+        return { x: pt.x, y: pt.y, size: root.currentCoverSize }
+    }
+
+    function getHeroRectIn(targetItem) {
+        var pt = coverLeaf.mapToItem(targetItem, 0, 0)
+        return { x: pt.x, y: pt.y, size: root.currentCoverSize }
+    }
+
+    function emitOpenedWithOrigin() {
+        root.opened(root.albumId, getHeroWindowRect())
+    }
 
     readonly property bool isGrid: viewMode === "grid"
     readonly property bool rawHovered: isGrid ? gridHoverHandler.hovered : shelfHoverHandler.hovered
@@ -189,17 +206,29 @@ Item {
     readonly property real currentCoverSize: shelfCoverSize + (gridCoverSize - shelfCoverSize) * gridProgress
     readonly property real discDiameter: currentCoverSize * 0.915
 
+    // Temporarily resting physical case state on the bookshelf while its disc plays in the deck:
+    // stands subtly proud (-7px lifted, slightly turned forward 8 deg, gently elevated scale)
+    readonly property bool restingOutOnShelf: root.isCurrentlyPlaying && !root.isGrid && !root.shelfExpanded && !root.introForceFront && !root.ejecting
+    property real restingProgress: restingOutOnShelf ? 1.0 : 0.0
+    Behavior on restingProgress {
+        NumberAnimation { duration: 420; easing.type: Easing.OutCubic }
+    }
+
     // In shelf mode, expanded width reserves space for 44% peeking disc (~76px)
     width: isGrid ? gridCoverSize : Math.round(52 + openProgress * 226)
     height: isGrid ? (gridCoverSize + 46) : shelfCoverSize
-    z: (shelfExpanded || gridHoveredDebounced || ejecting) ? 500 : (isGrid ? 10 : (10 + itemIndex))
+    z: (shelfExpanded || gridHoveredDebounced || ejecting)
+       ? 500
+       : (isCurrentlyPlaying ? (220 + itemIndex) : (isGrid ? 10 : (10 + itemIndex)))
 
     // Depth-of-field recession for the immediate right neighbor when a flat grid card peeks its disc
     readonly property real neighborDimFactor: (isGrid && isRightNeighborOfHovered && !gridHoveredDebounced) ? 1.0 : 0.0
-    opacity: Math.max(0.0, introOpacity * (1.0 - ejectProgress) * (1.0 - neighborDimFactor * 0.38))
-    scale: 1.0 - neighborDimFactor * 0.025
-    Behavior on opacity { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
-    Behavior on scale { NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
+    opacity: root.heroHidden
+             ? 0.0
+             : Math.max(0.0, introOpacity * (1.0 - ejectProgress) * (1.0 - neighborDimFactor * 0.38))
+    scale: (1.0 - neighborDimFactor * 0.025) * (1.0 + restingProgress * 0.028)
+    Behavior on opacity { NumberAnimation { duration: root.heroHidden ? 70 : 220; easing.type: Easing.OutCubic } }
+    Behavior on scale { NumberAnimation { duration: 280; easing.type: Easing.OutCubic } }
 
     // Stable non-moving hover hit-box for flat grid mode (prevents hover flicker when cover shifts -12px left)
     Item {
@@ -264,6 +293,7 @@ Item {
            + smoothGridShift
            + root.edgeShiftX * root.openProgress * (1.0 - root.gridProgress)
         y: -5 * root.openProgress * (1.0 - root.gridProgress)
+           - 7 * root.restingProgress * (1.0 - root.gridProgress)
            + root.introOffsetY
            + root.caseRecoilY
            - root.ejectProgress * 16.0
@@ -272,7 +302,8 @@ Item {
 
         // =====================================================================
         // 0. STATIC OPTICAL METALLIC DISC (sits BEHIND coverLeaf, slides out 44% to the right)
-        //    ZERO continuous playback spin! Pure physical slide.
+        //    When this album is actively playing in the deck, renders as a delicate translucent
+        //    "disc currently in deck" silhouette to reinforce the empty-case-resting metaphor!
         // =====================================================================
         OpticalDiscArt {
             id: peekingDisc
@@ -284,9 +315,11 @@ Item {
             x: hiddenX + (exposedX - hiddenX) * root.effectiveDiscSlide
             y: (root.currentCoverSize - discSize) * 0.5
             discRotation: (1.0 - root.effectiveDiscSlide) * -14.0
-            sheenOpacity: 0.24
-            showShadow: root.effectiveDiscSlide > 0.08
-            opacity: root.effectiveDiscSlide > 0.01 ? Math.min(1.0, root.effectiveDiscSlide * 2.2) : 0.0
+            sheenOpacity: root.isCurrentlyPlaying ? 0.10 : 0.24
+            showShadow: root.effectiveDiscSlide > 0.08 && !root.isCurrentlyPlaying
+            opacity: root.effectiveDiscSlide > 0.01
+                     ? Math.min(1.0, root.effectiveDiscSlide * 2.2) * (root.isCurrentlyPlaying ? 0.34 : 1.0)
+                     : 0.0
             visible: opacity > 0.01
         }
 
@@ -307,7 +340,7 @@ Item {
                 origin.x: 0
                 origin.y: coverLeaf.height / 2
                 axis { x: 0; y: 1; z: 0 }
-                angle: (1.0 - root.openProgress) * 72.0
+                angle: Math.max(0.0, (1.0 - root.openProgress) * 72.0 - root.restingProgress * 9.0)
             }
 
             Rectangle {
@@ -412,20 +445,68 @@ Item {
                 opacity: (1.0 - root.openProgress) * 0.50
             }
 
-            // Subtle crisp 1px rim
+            // Subtle crisp 1px rim (warm accent halo when this album is currently playing in the deck)
             Rectangle {
                 anchors.fill: parent
                 radius: 4 + 2 * root.gridProgress
                 color: "transparent"
                 border.width: 1
-                border.color: (root.rawHovered || root.isPhysicalCd) ? "#2EFFFFFF" : "#14FFFFFF"
+                border.color: root.isCurrentlyPlaying
+                              ? Qt.rgba(Qt.color(root.accentColor !== "" ? root.accentColor : "#8CC4FF").r,
+                                        Qt.color(root.accentColor !== "" ? root.accentColor : "#8CC4FF").g,
+                                        Qt.color(root.accentColor !== "" ? root.accentColor : "#8CC4FF").b,
+                                        root.isActivelyPlayingAudio ? 0.62 : 0.34)
+                              : ((root.rawHovered || root.isPhysicalCd) ? "#2EFFFFFF" : "#14FFFFFF")
+            }
+
+            // Minimalist 3-bar soundwave indicator on cover (visible when playing in grid or hovered shelf)
+            Rectangle {
+                visible: root.isCurrentlyPlaying && (root.isGrid || root.openProgress > 0.55) && !(root.isGrid && root.rawHovered)
+                anchors.left: parent.left
+                anchors.bottom: parent.bottom
+                anchors.leftMargin: 10
+                anchors.bottomMargin: 10
+                width: 28
+                height: 22
+                radius: 11
+                color: "#B8121318"
+                border.width: 1
+                border.color: "#28FFFFFF"
+
+                Row {
+                    anchors.centerIn: parent
+                    spacing: 2.5
+
+                    Repeater {
+                        model: [
+                            { low: 4, high: 11, dur: 460 },
+                            { low: 6, high: 13, dur: 370 },
+                            { low: 4, high: 10, dur: 520 }
+                        ]
+                        Rectangle {
+                            required property var modelData
+                            anchors.bottom: parent.bottom
+                            width: 2.5
+                            radius: 1.25
+                            height: root.isActivelyPlayingAudio ? modelData.high : 4
+                            color: root.accentColor !== "" ? root.accentColor : "#FFFFFF"
+
+                            SequentialAnimation on height {
+                                running: root.isActivelyPlayingAudio && root.visible
+                                loops: Animation.Infinite
+                                NumberAnimation { to: modelData.low; duration: modelData.dur; easing.type: Easing.InOutSine }
+                                NumberAnimation { to: modelData.high; duration: modelData.dur; easing.type: Easing.InOutSine }
+                            }
+                        }
+                    }
+                }
             }
 
             MouseArea {
                 id: coverClick
                 anchors.fill: parent
                 cursorShape: Qt.PointingHandCursor
-                onClicked: root.opened(root.albumId)
+                onClicked: root.emitOpenedWithOrigin()
             }
 
             // Quick Play SVG button
@@ -542,13 +623,21 @@ Item {
                     width: 1; color: "#18FFFFFF"
                 }
 
-                // Top 3px album primary accent color bar
+                // Top 3px album primary accent color bar (gently breathes when this album's disc is playing!)
                 Rectangle {
+                    id: spineAccentBar
                     anchors.top: parent.top; anchors.topMargin: 1
                     anchors.left: parent.left; anchors.right: parent.right
-                    height: 3
+                    height: root.isCurrentlyPlaying ? 4 : 3
                     color: root.accentColor !== "" ? root.accentColor : "#6E7685"
                     opacity: 0.90
+
+                    SequentialAnimation on opacity {
+                        running: root.isActivelyPlayingAudio && root.visible && !root.isGrid
+                        loops: Animation.Infinite
+                        NumberAnimation { to: 0.52; duration: 1100; easing.type: Easing.InOutSine }
+                        NumberAnimation { to: 1.00; duration: 1100; easing.type: Easing.InOutSine }
+                    }
                 }
 
                 Rectangle {
@@ -568,7 +657,7 @@ Item {
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.topMargin: 15
-                    anchors.bottomMargin: (root.isFavorite || root.isPhysicalCd) ? 26 : 14
+                    anchors.bottomMargin: (root.isCurrentlyPlaying || root.isFavorite || root.isPhysicalCd) ? 28 : 14
                     clip: true
 
                     Text {
@@ -576,12 +665,45 @@ Item {
                         width: parent.height
                         rotation: 90
                         text: root.title
-                        color: "#D8DAE0"
+                        color: root.isCurrentlyPlaying ? "#FFFFFF" : "#D8DAE0"
                         font.pixelSize: 12
-                        font.weight: Font.Medium
+                        font.weight: root.isCurrentlyPlaying ? Font.DemiBold : Font.Medium
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter
                         elide: Text.ElideRight
+                    }
+                }
+
+                // Minimalist 3-bar audio wave at bottom of spine when this case's disc is playing in the deck
+                Row {
+                    visible: root.isCurrentlyPlaying
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    anchors.bottom: parent.bottom
+                    anchors.bottomMargin: 12
+                    height: 11
+                    spacing: 2
+
+                    Repeater {
+                        model: [
+                            { low: 3, high: 9,  dur: 480 },
+                            { low: 5, high: 11, dur: 380 },
+                            { low: 3, high: 8,  dur: 540 }
+                        ]
+                        Rectangle {
+                            required property var modelData
+                            anchors.bottom: parent.bottom
+                            width: 2
+                            radius: 1
+                            height: root.isActivelyPlayingAudio ? modelData.high : 3
+                            color: root.accentColor !== "" ? root.accentColor : "#8CC4FF"
+
+                            SequentialAnimation on height {
+                                running: root.isActivelyPlayingAudio && root.visible && !root.isGrid
+                                loops: Animation.Infinite
+                                NumberAnimation { to: modelData.low; duration: modelData.dur; easing.type: Easing.InOutSine }
+                                NumberAnimation { to: modelData.high; duration: modelData.dur; easing.type: Easing.InOutSine }
+                            }
+                        }
                     }
                 }
 
@@ -589,7 +711,7 @@ Item {
                     anchors.horizontalCenter: parent.horizontalCenter
                     anchors.bottom: parent.bottom
                     anchors.bottomMargin: 11
-                    visible: root.isFavorite || root.isPhysicalCd
+                    visible: !root.isCurrentlyPlaying && (root.isFavorite || root.isPhysicalCd)
                     name: root.isPhysicalCd ? "disc" : "star-filled"
                     size: 10
                     color: root.isPhysicalCd ? "#8CC4FF" : "#F5C451"
@@ -605,7 +727,7 @@ Item {
                 MouseArea {
                     anchors.fill: parent
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: root.opened(root.albumId)
+                    onClicked: root.emitOpenedWithOrigin()
                 }
             }
         }

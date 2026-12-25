@@ -12,13 +12,30 @@ Item {
     property string viewMode: "shelf" // "shelf" | "grid"
     property var groups: []
     property color shelfPlankColor: "#26282E"
+    property var heroHiddenAlbumId: -1
+    property bool heroHiddenPhysicalCd: false
 
-    signal albumOpened(var albumId)
+    signal albumOpened(var albumId, var heroRect)
     signal albumPlayRequested(var albumId)
     signal albumFavoriteToggled(var albumId)
-    signal physicalCdOpened()
+    signal physicalCdOpened(var heroRect)
     signal physicalCdPlayRequested()
     signal physicalCdEditRequested()
+
+    // Queries the live unscaled resting coordinate rect of any album on the bookshelf
+    // (used when closing AlbumDetailView so the case returns to its EXACT real slot even after resize!)
+    function lookupHeroRectInCabinet(albumId, isPhysicalCd) {
+        if (isPhysicalCd) {
+            return cdController.hasDisc ? physicalCdItem.getHeroRectIn(root) : null
+        }
+        for (var g = 0; g < groupRepeater.count; ++g) {
+            var grp = groupRepeater.itemAt(g)
+            if (!grp) continue
+            var rect = grp.findAlbumHeroRect(albumId)
+            if (rect) return rect
+        }
+        return null
+    }
 
     readonly property bool isGrid: viewMode === "grid"
     readonly property int horizontalPad: Math.max(16, Math.min(36, Math.round(width * 0.032)))
@@ -252,6 +269,9 @@ Item {
                         isPhysicalCd: true
                         insertSequence: cdController.insertSequence
                         ejecting: cdController.isEjecting
+                        isCurrentlyPlaying: appController.hasActivePlayback && appController.isPlayingPhysicalCd
+                        isActivelyPlayingAudio: isCurrentlyPlaying && appController.isPlaying
+                        heroHidden: root.heroHiddenPhysicalCd
                         albumId: -9000
                         title: cdController.albumTitle !== "" ? cdController.albumTitle : "实体音频 CD"
                         artist: cdController.albumArtist !== "" ? cdController.albumArtist : "未知艺术家"
@@ -261,7 +281,7 @@ Item {
                         isFavorite: false
                         trackCount: cdController.trackCount
 
-                        onOpened: root.physicalCdOpened()
+                        onOpened: function(id, rect) { root.physicalCdOpened(rect) }
                         onPlayRequested: root.physicalCdPlayRequested()
                     }
 
@@ -340,6 +360,7 @@ Item {
             // LOCAL LIBRARY ALBUM GROUPS
             // =================================================================
             Repeater {
+                id: groupRepeater
                 model: root.groups
 
                 Column {
@@ -349,6 +370,16 @@ Item {
                     readonly property int albumCount: albumList ? albumList.length : 0
                     readonly property int shelfRowCount: Math.max(1, Math.ceil(albumCount / root.spinesPerRow))
                     readonly property int gridRowCount: Math.max(1, Math.ceil(albumCount / root.gridColumns))
+
+                    function findAlbumHeroRect(targetAlbumId) {
+                        for (var i = 0; i < albumRepeater.count; ++i) {
+                            var item = albumRepeater.itemAt(i)
+                            if (item && item.albumId === targetAlbumId) {
+                                return item.getHeroRectIn(root)
+                            }
+                        }
+                        return null
+                    }
 
                     width: mainColumn.width
                     spacing: 14
@@ -458,6 +489,7 @@ Item {
 
                         // Persistent 3D CD instances
                         Repeater {
+                            id: albumRepeater
                             model: groupBlock.albumList
 
                             CdSpineItem {
@@ -509,6 +541,11 @@ Item {
                                 accentColor: modelData.accentColor
                                 isFavorite: modelData.isFavorite
                                 trackCount: modelData.trackCount
+                                isCurrentlyPlaying: appController.hasActivePlayback &&
+                                                    !appController.isPlayingPhysicalCd &&
+                                                    appController.playingAlbumId === modelData.albumId
+                                isActivelyPlayingAudio: isCurrentlyPlaying && appController.isPlaying
+                                heroHidden: !root.heroHiddenPhysicalCd && root.heroHiddenAlbumId === modelData.albumId
 
                                 onShelfHoverChanged: function(isHov) {
                                     if (isHov) {
@@ -524,7 +561,7 @@ Item {
                                         stage.hoveredGridIndex = -1
                                     }
                                 }
-                                onOpened: function(id) { root.albumOpened(id) }
+                                onOpened: function(id, rect) { root.albumOpened(id, rect) }
                                 onPlayRequested: function(id) { root.albumPlayRequested(id) }
                                 onFavoriteToggled: function(id) { root.albumFavoriteToggled(id) }
                             }

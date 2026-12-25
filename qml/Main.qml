@@ -26,6 +26,102 @@ Window {
     property bool cdEditorOpen: false
     property bool pendingRipAfterFolderPick: false
 
+    // Spatial Hero transition state between Home Cabinet and Album Detail View
+    property bool detailShown: false
+    property real heroOriginX: 40
+    property real heroOriginY: 96
+    property real heroOriginSize: 184
+    property bool hasHeroOrigin: false
+    property bool heroOpenedFromShelf: false
+    property var heroActiveAlbumId: -1
+    property bool heroActiveIsPhysicalCd: false
+
+    function setHeroOriginFromWindowRect(rect) {
+        if (rect && rect.size > 0) {
+            var localPt = contentStage.mapFromItem(null, rect.x, rect.y)
+            heroOriginX = localPt.x
+            heroOriginY = localPt.y
+            heroOriginSize = rect.size
+            hasHeroOrigin = true
+        } else {
+            hasHeroOrigin = false
+        }
+    }
+
+    function openAlbumWithHero(albumId, rect) {
+        detailCloseTimer.stop()
+        heroOpenedFromShelf = true
+        heroActiveAlbumId = albumId
+        heroActiveIsPhysicalCd = false
+        setHeroOriginFromWindowRect(rect)
+        appController.openAlbum(albumId)
+        detailShown = true
+    }
+
+    function openPhysicalCdWithHero(rect) {
+        detailCloseTimer.stop()
+        heroOpenedFromShelf = true
+        heroActiveAlbumId = -9000
+        heroActiveIsPhysicalCd = true
+        setHeroOriginFromWindowRect(rect)
+        appController.openPhysicalCd()
+        detailShown = true
+    }
+
+    function openPlayingAlbumWithHero(rect) {
+        if (!appController.hasActivePlayback) return
+        detailCloseTimer.stop()
+        heroOpenedFromShelf = false
+        heroActiveAlbumId = appController.isPlayingPhysicalCd ? -9000 : appController.playingAlbumId
+        heroActiveIsPhysicalCd = appController.isPlayingPhysicalCd
+        setHeroOriginFromWindowRect(rect)
+        appController.openPlayingAlbum()
+        detailShown = appController.hasSelectedAlbum
+    }
+
+    function closeDetailWithHero() {
+        if (!detailShown && !appController.hasSelectedAlbum) return
+        // Re-query the album's live resting shelf slot so the returning case ALWAYS lands accurately
+        // even if the window was resized while browsing the album!
+        var liveRect = homeCabinet.lookupHeroRectInCabinet(
+                           appController.isViewingPhysicalCd ? -9000 : appController.selectedAlbumId,
+                           appController.isViewingPhysicalCd
+                       )
+        if (liveRect && liveRect.size > 0) {
+            heroOriginX = liveRect.x
+            heroOriginY = liveRect.y
+            heroOriginSize = liveRect.size
+            hasHeroOrigin = true
+            heroOpenedFromShelf = true
+        }
+
+        // If this album is actively playing, trigger the PlayerBar deck-catch pulse as the disc stays in deck!
+        var viewingPlaying = appController.hasActivePlayback && (
+                                 (appController.isViewingPhysicalCd && appController.isPlayingPhysicalCd) ||
+                                 (!appController.isViewingPhysicalCd && !appController.isPlayingPhysicalCd &&
+                                  appController.selectedAlbumId === appController.playingAlbumId)
+                             )
+        if (viewingPlaying) {
+            playerBar.triggerDeckCatchPulse()
+        }
+
+        detailShown = false
+        detailCloseTimer.restart()
+    }
+
+    Timer {
+        id: detailCloseTimer
+        interval: 360
+        repeat: false
+        onTriggered: {
+            if (!mainWindow.detailShown) {
+                mainWindow.heroActiveAlbumId = -1
+                mainWindow.heroActiveIsPhysicalCd = false
+                appController.closeAlbum()
+            }
+        }
+    }
+
     readonly property bool isMaximized: visibility === Window.Maximized
 
     function toggleMaximize() {
@@ -68,6 +164,9 @@ Window {
         }
         function onCdDiscRemoved() {
             mainWindow.cdEditorOpen = false
+            if (appController.isViewingPhysicalCd) {
+                mainWindow.closeDetailWithHero()
+            }
         }
     }
 
@@ -123,8 +222,8 @@ Window {
                 } else if (mainWindow.searchBarOpen) {
                     mainWindow.searchBarOpen = false
                     event.accepted = true
-                } else if (appController.hasSelectedAlbum) {
-                    appController.closeAlbum()
+                } else if (mainWindow.detailShown || appController.hasSelectedAlbum) {
+                    mainWindow.closeDetailWithHero()
                     event.accepted = true
                 }
             } else if (event.key === Qt.Key_Space) {
@@ -195,19 +294,19 @@ Window {
 
                     // Back icon button when inside AlbumDetailView
                     CreamButton {
-                        visible: appController.hasSelectedAlbum
+                        visible: mainWindow.detailShown
                         Layout.alignment: Qt.AlignTop
                         Layout.topMargin: 10
                         iconName: "chevron-left"
                         label: "返回专辑柜"
                         iconSize: 16
                         groupState: titleCreamGroup
-                        onClicked: appController.closeAlbum()
+                        onClicked: mainWindow.closeDetailWithHero()
                     }
 
                     // Original FlowAlbum SVG Brand Icon + Minimalist Title + count
                     Image {
-                        visible: !appController.hasSelectedAlbum
+                        visible: !mainWindow.detailShown
                         source: "qrc:/icons/app-icon.svg"
                         sourceSize: Qt.size(44, 44)
                         width: 22
@@ -217,7 +316,7 @@ Window {
                     }
 
                     Text {
-                        visible: !appController.hasSelectedAlbum
+                        visible: !mainWindow.detailShown
                         text: "FlowAlbum"
                         color: "#F5F5F7"
                         font.pixelSize: 15
@@ -226,7 +325,7 @@ Window {
                     }
 
                     Text {
-                        visible: !appController.hasSelectedAlbum && albumModel.count > 0 && mainWindow.width >= 430
+                        visible: !mainWindow.detailShown && albumModel.count > 0 && mainWindow.width >= 430
                         text: albumModel.count
                         color: "#6C6C74"
                         font.pixelSize: 12
@@ -254,7 +353,7 @@ Window {
 
                         // View Mode: 3D CD Spine Shelf
                         CreamButton {
-                            visible: !appController.hasSelectedAlbum
+                            visible: !mainWindow.detailShown
                             iconName: "shelf"
                             label: "书脊书架"
                             iconSize: 15
@@ -265,7 +364,7 @@ Window {
 
                         // View Mode: Flat Cover Grid
                         CreamButton {
-                            visible: !appController.hasSelectedAlbum
+                            visible: !mainWindow.detailShown
                             iconName: "grid"
                             label: "平面封面"
                             iconSize: 15
@@ -276,7 +375,7 @@ Window {
 
                         // Favorites filter toggle
                         CreamButton {
-                            visible: !appController.hasSelectedAlbum
+                            visible: !mainWindow.detailShown
                             iconName: albumModel.favoritesOnly ? "star-filled" : "star-outline"
                             label: "仅看偏爱"
                             iconSize: 15
@@ -292,7 +391,7 @@ Window {
                         // Sort mode popover trigger
                         CreamButton {
                             id: sortBtn
-                            visible: !appController.hasSelectedAlbum
+                            visible: !mainWindow.detailShown
                             iconName: "sort"
                             label: "排序方式"
                             iconSize: 15
@@ -363,7 +462,7 @@ Window {
                         // Artist filter popover trigger
                         CreamButton {
                             id: artistBtn
-                            visible: !appController.hasSelectedAlbum && albumModel.artists.length > 0
+                            visible: !mainWindow.detailShown && albumModel.artists.length > 0
                             iconName: "filter"
                             label: "按歌手筛选"
                             iconSize: 15
@@ -425,7 +524,7 @@ Window {
 
                         // Search toggle
                         CreamButton {
-                            visible: !appController.hasSelectedAlbum
+                            visible: !mainWindow.detailShown
                             iconName: "search"
                             label: "搜索专辑"
                             iconSize: 15
@@ -580,13 +679,18 @@ Window {
                 }
             }
 
-            // Sleek Collapsible Search Strip (appears on clicking Search icon)
+            // Sleek Collapsible Search Strip (smooth height + opacity animation)
             Rectangle {
-                visible: mainWindow.searchBarOpen && !appController.hasSelectedAlbum
+                readonly property bool stripOpen: mainWindow.searchBarOpen && !mainWindow.detailShown
                 Layout.fillWidth: true
-                height: 40
-                color: "#18191D"
+                Layout.preferredHeight: stripOpen ? 40 : 0
+                opacity: stripOpen ? 1.0 : 0.0
+                visible: Layout.preferredHeight > 1 || opacity > 0.01
+                clip: true
+                color: mainWindow.activeTheme.bgChrome
                 z: 25
+                Behavior on Layout.preferredHeight { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
+                Behavior on opacity { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
 
                 Rectangle {
                     anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
@@ -636,15 +740,17 @@ Window {
             }
 
             // =================================================================
-            // MAIN CONTENT STAGE (Pure Charcoal #1B1C1F + Integrated Bottom Bar)
+            // MAIN CONTENT STAGE (Theme Canvas + Hero Detail Transition + Bottom Bar)
             // =================================================================
             Item {
+                id: contentStage
                 Layout.fillWidth: true
                 Layout.fillHeight: true
 
                 Rectangle {
                     anchors.fill: parent
-                    color: "#1B1C1F"
+                    color: mainWindow.activeTheme.bgCanvas
+                    Behavior on color { ColorAnimation { duration: 420; easing.type: Easing.InOutQuad } }
                 }
 
                 // Empty Library Welcome State (only when both local library and optical drive are empty)
@@ -653,7 +759,7 @@ Window {
                     anchors.verticalCenterOffset: -42
                     width: Math.min(parent.width - 48, 380)
                     spacing: 14
-                    visible: !appController.hasSelectedAlbum && albumModel.count === 0 && !cdController.hasDisc && !appController.isScanning
+                    visible: !mainWindow.detailShown && !appController.hasSelectedAlbum && albumModel.count === 0 && !cdController.hasDisc && !appController.isScanning
 
                     SvgIcon {
                         Layout.alignment: Qt.AlignHCenter
@@ -720,27 +826,45 @@ Window {
                 }
 
                 // Grouped 3D Physical CD Spine Bookshelf <-> Apple Music Flat Cover Grid
+                // Recedes softly into cinematic depth as a jewel case is lifted off the rack
                 AlbumShelfView {
+                    id: homeCabinet
                     anchors.fill: parent
+                    anchors.topMargin: mainWindow.detailShown ? 10 : 0
                     z: 2
-                    visible: !appController.hasSelectedAlbum && (albumModel.count > 0 || cdController.hasDisc)
+                    visible: (opacity > 0.01) && (albumModel.count > 0 || cdController.hasDisc)
+                    enabled: !mainWindow.detailShown
+                    opacity: mainWindow.detailShown ? 0.0 : 1.0
+                    scale: mainWindow.detailShown ? 0.935 : 1.0
+                    Behavior on opacity { NumberAnimation { duration: 300; easing.type: Easing.OutCubic } }
+                    Behavior on scale { NumberAnimation { duration: 380; easing.type: Easing.OutCubic } }
+                    Behavior on anchors.topMargin { NumberAnimation { duration: 360; easing.type: Easing.OutCubic } }
                     viewMode: appController.albumViewMode
                     groups: albumModel.groupedAlbums
                     shelfPlankColor: mainWindow.activeTheme.shelfPlank
-                    onAlbumOpened: function(id) { appController.openAlbum(id) }
+                    heroHiddenAlbumId: (mainWindow.detailShown || albumDetailView.enterProgress > 0.18) ? mainWindow.heroActiveAlbumId : -1
+                    heroHiddenPhysicalCd: (mainWindow.detailShown || albumDetailView.enterProgress > 0.18) && mainWindow.heroActiveIsPhysicalCd
+                    onAlbumOpened: function(id, rect) { mainWindow.openAlbumWithHero(id, rect) }
                     onAlbumPlayRequested: function(id) { appController.playAlbumFromStart(id) }
                     onAlbumFavoriteToggled: function(id) { appController.toggleAlbumFavorite(id) }
-                    onPhysicalCdOpened: appController.openPhysicalCd()
+                    onPhysicalCdOpened: function(rect) { mainWindow.openPhysicalCdWithHero(rect) }
                     onPhysicalCdPlayRequested: appController.playPhysicalCdFromStart()
                     onPhysicalCdEditRequested: mainWindow.cdEditorOpen = true
                 }
 
-                // Responsive Unified Album & Physical CD Detail View
+                // Responsive Unified Album & Physical CD Detail View (Hero Spatial Transition + Resize Morph)
                 AlbumDetailView {
+                    id: albumDetailView
                     anchors.fill: parent
-                    z: 2
-                    visible: appController.hasSelectedAlbum
-                    onBackRequested: appController.closeAlbum()
+                    z: 6
+                    opened: mainWindow.detailShown
+                    canvasColor: mainWindow.activeTheme.bgCanvas
+                    heroOriginX: mainWindow.heroOriginX
+                    heroOriginY: mainWindow.heroOriginY
+                    heroOriginSize: mainWindow.heroOriginSize
+                    hasHeroOrigin: mainWindow.hasHeroOrigin
+                    openedFromShelf: mainWindow.heroOpenedFromShelf
+                    onBackRequested: mainWindow.closeDetailWithHero()
                     onOpenBookletRequested: bookletLightbox.open(appController.selectedBookletPages, 0)
                     onEditCdMetadataRequested: mainWindow.cdEditorOpen = true
                     onChooseRipFolderRequested: {
@@ -751,6 +875,7 @@ Window {
 
                 // Full-width Seamless Integrated Bottom PlayerBar
                 PlayerBar {
+                    id: playerBar
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.bottom: parent.bottom
@@ -758,6 +883,10 @@ Window {
                     dockColor: mainWindow.activeTheme.bgDock
                     accentColor: mainWindow.activeTheme.accent
                     separatorColor: mainWindow.activeTheme.borderSubtle
+
+                    onPlayingAlbumRequested: function(rect) {
+                        mainWindow.openPlayingAlbumWithHero(rect)
+                    }
 
                     onImmersiveRequested: {
                         if (appController.hasActivePlayback) {

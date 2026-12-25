@@ -170,45 +170,15 @@ Item {
                 Layout.preferredWidth: 44
                 Layout.preferredHeight: 44
 
-                Rectangle {
-                    id: nArtMask
+                RoundedCoverArt {
                     anchors.fill: parent
+                    sourceUrl: appController.playingCoverUrl
                     radius: 6
-                    visible: false
-                    layer.enabled: true
-                }
-                Item {
-                    id: nArtSrc
-                    anchors.fill: parent
-                    visible: false
-                    layer.enabled: true
-                    Rectangle {
-                        anchors.fill: parent
-                        color: "#2C2C2E"
-                        SvgIcon {
-                            anchors.centerIn: parent
-                            name: "music-note"
-                            size: 20
-                            color: "#58FFFFFF"
-                            visible: appController.playingCoverUrl === ""
-                        }
-                    }
-                    Image {
-                        anchors.fill: parent
-                        source: appController.playingCoverUrl
-                        fillMode: Image.PreserveAspectCrop
-                        asynchronous: true
-                        mipmap: true
-                        smooth: true
-                        sourceSize: Qt.size(96, 96)
-                        visible: appController.playingCoverUrl !== ""
-                    }
-                }
-                MultiEffect {
-                    anchors.fill: parent
-                    source: nArtSrc
-                    maskEnabled: true
-                    maskSource: nArtMask
+                    fallbackColor: "#2C2C2E"
+                    fallbackIcon: "music-note"
+                    fallbackIconSize: 20
+                    fallbackIconColor: "#58FFFFFF"
+                    decodeSize: 96
                 }
                 Rectangle {
                     anchors.fill: parent
@@ -349,48 +319,15 @@ Item {
                         scale: appController.isPlaying ? 1.0 : 0.94
                         Behavior on scale { NumberAnimation { duration: 400; easing.type: Easing.OutCubic } }
 
-                        Rectangle {
-                            id: artMask
+                        RoundedCoverArt {
                             anchors.fill: parent
+                            sourceUrl: appController.playingCoverUrl
                             radius: 10
-                            visible: false
-                            layer.enabled: true
-                        }
-
-                        Item {
-                            id: artContent
-                            anchors.fill: parent
-                            visible: false
-                            layer.enabled: true
-
-                            Rectangle {
-                                anchors.fill: parent
-                                color: "#2C2C2E"
-                                SvgIcon {
-                                    anchors.centerIn: parent
-                                    name: "music-note"
-                                    size: 64
-                                    color: "#58FFFFFF"
-                                    visible: appController.playingCoverUrl === ""
-                                }
-                            }
-
-                            Image {
-                                anchors.fill: parent
-                                source: appController.playingCoverUrl
-                                fillMode: Image.PreserveAspectCrop
-                                asynchronous: true
-                                mipmap: true
-                                smooth: true
-                                visible: appController.playingCoverUrl !== ""
-                            }
-                        }
-
-                        MultiEffect {
-                            anchors.fill: parent
-                            source: artContent
-                            maskEnabled: true
-                            maskSource: artMask
+                            fallbackColor: "#2C2C2E"
+                            fallbackIcon: "music-note"
+                            fallbackIconSize: 64
+                            fallbackIconColor: "#58FFFFFF"
+                            decodeSize: 768
                             shadowEnabled: true
                             shadowColor: "#A0000000"
                             shadowBlur: 0.9
@@ -699,22 +636,19 @@ Item {
                     scale: appController.isPlaying ? 1.0 : 0.94
                     Behavior on scale { NumberAnimation { duration: 400; easing.type: Easing.OutCubic } }
 
-                    Rectangle { id: ncMask; anchors.fill: parent; radius: 10; visible: false; layer.enabled: true }
-                    Item {
-                        id: ncSrc; anchors.fill: parent; visible: false; layer.enabled: true
-                        Rectangle {
-                            anchors.fill: parent; color: "#2C2C2E"
-                            SvgIcon { anchors.centerIn: parent; name: "music-note"; size: 52; color: "#58FFFFFF"; visible: appController.playingCoverUrl === "" }
-                        }
-                        Image {
-                            anchors.fill: parent; source: appController.playingCoverUrl
-                            fillMode: Image.PreserveAspectCrop; asynchronous: true; mipmap: true; smooth: true
-                            visible: appController.playingCoverUrl !== ""
-                        }
-                    }
-                    MultiEffect {
-                        anchors.fill: parent; source: ncSrc; maskEnabled: true; maskSource: ncMask
-                        shadowEnabled: true; shadowColor: "#90000000"; shadowBlur: 0.8; shadowVerticalOffset: 14
+                    RoundedCoverArt {
+                        anchors.fill: parent
+                        sourceUrl: appController.playingCoverUrl
+                        radius: 10
+                        fallbackColor: "#2C2C2E"
+                        fallbackIcon: "music-note"
+                        fallbackIconSize: 52
+                        fallbackIconColor: "#58FFFFFF"
+                        decodeSize: 512
+                        shadowEnabled: true
+                        shadowColor: "#90000000"
+                        shadowBlur: 0.8
+                        shadowVerticalOffset: 14
                     }
                 }
             }

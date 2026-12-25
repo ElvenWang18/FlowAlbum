@@ -152,6 +152,7 @@ qt_add_qml_module(FlowAlbum
         qml/Main.qml
         qml/theme/Theme.qml
         qml/components/SvgIcon.qml
+        qml/components/RoundedCoverArt.qml
         qml/components/CreamButton.qml
         qml/components/OpticalDiscArt.qml
         qml/components/ThemeAtmosphere.qml

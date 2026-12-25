@@ -9,6 +9,7 @@ Rectangle {
     signal immersiveRequested()
     signal eqRequested()
     signal audioOutputRequested()
+    signal playingAlbumRequested(var heroRect)
 
     property color dockColor: "#F2161619"
     property color accentColor: "#F2F2F7"
@@ -20,6 +21,24 @@ Rectangle {
 
     property bool draggingSeek: false
     property real dragSeekMs: 0
+    property real deckCatchScale: 1.0
+    property real deckCatchGlow: 0.0
+
+    function triggerDeckCatchPulse() {
+        deckCatchAnim.restart()
+    }
+
+    ParallelAnimation {
+        id: deckCatchAnim
+        SequentialAnimation {
+            NumberAnimation { target: root; property: "deckCatchScale"; to: 1.11; duration: 150; easing.type: Easing.OutCubic }
+            NumberAnimation { target: root; property: "deckCatchScale"; to: 1.00; duration: 300; easing.type: Easing.OutBack }
+        }
+        SequentialAnimation {
+            NumberAnimation { target: root; property: "deckCatchGlow"; to: 0.85; duration: 140; easing.type: Easing.OutCubic }
+            NumberAnimation { target: root; property: "deckCatchGlow"; to: 0.00; duration: 420; easing.type: Easing.OutQuad }
+        }
+    }
     readonly property bool compactMode: width < 680
     readonly property bool ultraNarrow: width < 460
     readonly property string volumeIconName: (appController.isMuted || appController.volume <= 0.01)
@@ -60,52 +79,20 @@ Rectangle {
             spacing: 10
 
             Item {
+                id: miniArtBox
                 Layout.preferredWidth: 40
                 Layout.preferredHeight: 40
+                scale: root.deckCatchScale
 
-                Rectangle {
-                    id: miniMask
+                RoundedCoverArt {
                     anchors.fill: parent
+                    sourceUrl: appController.playingCoverUrl
                     radius: 6
-                    visible: false
-                    layer.enabled: true
-                }
-
-                Item {
-                    id: miniCoverSource
-                    anchors.fill: parent
-                    visible: false
-                    layer.enabled: true
-
-                    Rectangle {
-                        anchors.fill: parent
-                        color: "#2C2C2E"
-
-                        SvgIcon {
-                            anchors.centerIn: parent
-                            name: "music-note"
-                            size: 18
-                            color: "#58FFFFFF"
-                            visible: appController.playingCoverUrl === ""
-                        }
-                    }
-
-                    Image {
-                        anchors.fill: parent
-                        source: appController.playingCoverUrl
-                        fillMode: Image.PreserveAspectCrop
-                        mipmap: true
-                        smooth: true
-                        sourceSize: Qt.size(96, 96)
-                        visible: appController.playingCoverUrl !== ""
-                    }
-                }
-
-                MultiEffect {
-                    anchors.fill: parent
-                    source: miniCoverSource
-                    maskEnabled: true
-                    maskSource: miniMask
+                    fallbackColor: "#2C2C2E"
+                    fallbackIcon: "music-note"
+                    fallbackIconSize: 18
+                    fallbackIconColor: "#58FFFFFF"
+                    decodeSize: 128
                 }
 
                 Rectangle {
@@ -127,8 +114,13 @@ Rectangle {
                     anchors.fill: parent
                     radius: 6
                     color: "transparent"
-                    border.width: 1
-                    border.color: "#18FFFFFF"
+                    border.width: root.deckCatchGlow > 0.05 ? 1.5 : 1
+                    border.color: root.deckCatchGlow > 0.05
+                                  ? Qt.rgba(Qt.color(appController.playingAccentColor).r,
+                                            Qt.color(appController.playingAccentColor).g,
+                                            Qt.color(appController.playingAccentColor).b,
+                                            0.22 + 0.65 * root.deckCatchGlow)
+                                  : "#18FFFFFF"
                 }
 
                 MouseArea {
@@ -203,7 +195,10 @@ Rectangle {
                         anchors.fill: parent
                         hoverEnabled: true
                         cursorShape: appController.hasActivePlayback ? Qt.PointingHandCursor : Qt.ArrowCursor
-                        onClicked: appController.openPlayingAlbum()
+                        onClicked: {
+                            var pt = miniArtBox.mapToItem(null, 0, 0)
+                            root.playingAlbumRequested({ x: pt.x, y: pt.y, size: miniArtBox.width })
+                        }
                     }
                 }
             }
