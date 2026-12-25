@@ -49,6 +49,11 @@ Item {
     property int cascadeWaveDir: 1
     property int _prevActiveLineIndex: -1
 
+    // Critically-damped silky auto-follow scroll state
+    property bool _autoScrollActive: false
+    property real _autoScrollTargetY: 0.0
+    property real _autoScrollVel: 0.0
+
     // Inertial smooth mouse-wheel scroll state
     property bool _wheelScrollActive: false
     property real _wheelTargetY: 0.0
@@ -232,10 +237,12 @@ Item {
             wakeTopBar()
             requestPhysicsWake(1.0)
             appController.syncLyricClock()
-            Qt.callLater(scrollToActiveLine)
+            Qt.callLater(function() { scrollToActiveLine(true) })
         } else {
             toolsOpen = false
             _wheelScrollActive = false
+            _autoScrollActive = false
+            _autoScrollVel = 0.0
         }
     }
 
@@ -252,13 +259,37 @@ Item {
         idleTopTimer.restart()
     }
 
-    function scrollToActiveLine() {
+    function scrollToActiveLine(immediate) {
         if (!lyricModel.isSynced || lyricModel.activeLineIndex < 0) return
-        lyricList.currentIndex = lyricModel.activeLineIndex
+        var idx = lyricModel.activeLineIndex
+        lyricList.currentIndex = idx
+        var item = lyricList.itemAtIndex(idx)
+        if (!item) {
+            lyricList.positionViewAtIndex(idx, ListView.Center)
+            item = lyricList.itemAtIndex(idx)
+        }
+        if (item) {
+            var minY = -lyricList.topMargin
+            var maxY = Math.max(minY, lyricList.contentHeight - lyricList.height + lyricList.bottomMargin)
+            var anchorOffset = lyricList.height * 0.36
+            var target = Math.max(minY, Math.min(maxY, item.y - anchorOffset))
+            if (immediate || Math.abs(target - lyricList.contentY) > lyricList.height * 1.4) {
+                lyricList.contentY = target
+                _autoScrollTargetY = target
+                _autoScrollVel = 0.0
+                _autoScrollActive = false
+            } else {
+                _autoScrollTargetY = target
+                _autoScrollActive = true
+                requestPhysicsWake(1.2)
+            }
+        }
     }
 
     function engageUserScroll() {
         if (!lyricModel.isSynced) return
+        _autoScrollActive = false
+        _autoScrollVel = 0.0
         userScrolling = true
         resumeFollowTimer.restart()
     }
@@ -267,7 +298,7 @@ Item {
         resumeFollowTimer.stop()
         _wheelScrollActive = false
         userScrolling = false
-        scrollToActiveLine()
+        scrollToActiveLine(false)
     }
 
     function toggleHostMaximize() {
@@ -319,26 +350,28 @@ Item {
                         root.cascadeWaveTime = root.animClockSec
                         root.cascadeWaveId += 1
                     }
-                    lyricList.currentIndex = nextIdx
+                    root.scrollToActiveLine(false)
                 }
-                root.requestPhysicsWake(1.1)
+                root.requestPhysicsWake(1.2)
             }
             root._prevActiveLineIndex = nextIdx
         }
         function onDocumentChanged() {
             root.userScrolling = false
             root._wheelScrollActive = false
+            root._autoScrollActive = false
+            root._autoScrollVel = 0.0
             root._prevActiveLineIndex = lyricModel.activeLineIndex
             resumeFollowTimer.stop()
             root.requestPhysicsWake(0.8)
-            Qt.callLater(root.scrollToActiveLine)
+            Qt.callLater(function() { root.scrollToActiveLine(true) })
         }
     }
 
-    // Single centralized VSync 60fps physics + lyric sweep clock + inertial wheel integrator
+    // Single centralized VSync 60fps physics + lyric sweep clock + silky auto-follow & inertial wheel
     FrameAnimation {
         id: masterPhysicsAnim
-        running: root.opened && (appController.isPlaying || root._settleRemaining > 0.0 || root._wheelScrollActive)
+        running: root.opened && (appController.isPlaying || root._settleRemaining > 0.0 || root._wheelScrollActive || root._autoScrollActive)
         onTriggered: {
             var dt = Math.min(Math.max(frameTime, 0.001), 0.033)
             root.animClockSec += dt
@@ -356,6 +389,28 @@ Item {
                 } else {
                     var ease = 1.0 - Math.exp(-14.0 * dt)
                     lyricList.contentY += diff * ease
+                }
+            } else if (root._autoScrollActive && !root.userScrolling && lyricModel.isSynced) {
+                // Critically-damped silk glide (stiffness=42, damping=13 -> zeta=1.003, zero bounce!)
+                var curItem = lyricList.itemAtIndex(lyricModel.activeLineIndex)
+                if (curItem) {
+                    var minY = -lyricList.topMargin
+                    var maxY = Math.max(minY, lyricList.contentHeight - lyricList.height + lyricList.bottomMargin)
+                    root._autoScrollTargetY = Math.max(minY, Math.min(maxY, curItem.y - lyricList.height * 0.36))
+                }
+                var sDiff = root._autoScrollTargetY - lyricList.contentY
+                if (Math.abs(sDiff) < 0.25 && Math.abs(root._autoScrollVel) < 0.8) {
+                    lyricList.contentY = root._autoScrollTargetY
+                    root._autoScrollVel = 0.0
+                    root._autoScrollActive = false
+                } else {
+                    var sSteps = dt > 0.017 ? 2 : 1
+                    var sh = dt / sSteps
+                    for (var si = 0; si < sSteps; ++si) {
+                        var sAccel = 42.0 * (root._autoScrollTargetY - lyricList.contentY) - 13.0 * root._autoScrollVel
+                        root._autoScrollVel += sAccel * sh
+                        lyricList.contentY += root._autoScrollVel * sh
+                    }
                 }
             }
             root.physicsTick(dt, root.animClockSec)
@@ -999,9 +1054,7 @@ Item {
 
                 preferredHighlightBegin: height * 0.36
                 preferredHighlightEnd: height * 0.36
-                highlightRangeMode: (!root.userScrolling && lyricModel.isSynced)
-                                    ? ListView.StrictlyEnforceRange
-                                    : ListView.NoHighlightRange
+                highlightRangeMode: ListView.NoHighlightRange
                 highlightMoveDuration: 520
 
                 onMovementStarted: {
@@ -1058,9 +1111,9 @@ Item {
                     readonly property real distanceScale: {
                         if (!lyricModel.isSynced) return 1.0
                         if (isActive) return 1.0
-                        if (dist === 1) return 0.945
-                        if (dist === 2) return 0.915
-                        return 0.89
+                        if (dist === 1) return 0.974
+                        if (dist === 2) return 0.956
+                        return 0.942
                     }
 
                     // Smooth non-FBO top/bottom viewport edge fade (lyrics can NEVER vanish!)
@@ -1073,7 +1126,7 @@ Item {
                         return Math.min(topFade, botFade)
                     }
 
-                    // Cascade wave spring state (28ms stagger per distance step on line advance)
+                    // Whisper-subtle cascade wave (critically damped, max ±3.5px — felt as silk, never deliberate bounce)
                     property real cascadeY: 0.0
                     property real cascadeVel: 0.0
                     property int _appliedWaveId: 0
@@ -1083,22 +1136,22 @@ Item {
                         enabled: root.opened && lineDelegate.dist <= 5
                         function onPhysicsTick(dt, clockSec) {
                             if (lineDelegate._appliedWaveId !== root.cascadeWaveId && root.cascadeWaveId > 0) {
-                                var delay = Math.min(5, lineDelegate.dist) * 0.028
+                                var delay = Math.min(5, lineDelegate.dist) * 0.032
                                 if (clockSec >= root.cascadeWaveTime + delay) {
                                     lineDelegate._appliedWaveId = root.cascadeWaveId
-                                    var strength = (lineDelegate.dist === 0) ? 55.0 : (115.0 + Math.min(3, lineDelegate.dist) * 18.0)
+                                    var strength = (lineDelegate.dist === 0) ? 8.0 : (14.0 + Math.min(3, lineDelegate.dist) * 4.0)
                                     lineDelegate.cascadeVel += root.cascadeWaveDir * strength
                                 }
                             }
-                            if (Math.abs(lineDelegate.cascadeY) > 0.04 || Math.abs(lineDelegate.cascadeVel) > 0.08) {
+                            if (Math.abs(lineDelegate.cascadeY) > 0.03 || Math.abs(lineDelegate.cascadeVel) > 0.06) {
                                 var steps = dt > 0.017 ? 2 : 1
                                 var h = dt / steps
                                 for (var i = 0; i < steps; ++i) {
-                                    var accel = -190.0 * lineDelegate.cascadeY - 18.0 * lineDelegate.cascadeVel
+                                    var accel = -130.0 * lineDelegate.cascadeY - 23.0 * lineDelegate.cascadeVel
                                     lineDelegate.cascadeVel += accel * h
                                     lineDelegate.cascadeY += lineDelegate.cascadeVel * h
                                 }
-                                lineDelegate.cascadeY = Math.max(-22.0, Math.min(22.0, lineDelegate.cascadeY))
+                                lineDelegate.cascadeY = Math.max(-3.5, Math.min(3.5, lineDelegate.cascadeY))
                             } else if (lineDelegate.cascadeY !== 0.0 || lineDelegate.cascadeVel !== 0.0) {
                                 lineDelegate.cascadeY = 0.0
                                 lineDelegate.cascadeVel = 0.0
@@ -1118,7 +1171,7 @@ Item {
                         transformOrigin: Item.Left
                         scale: lineDelegate.distanceScale
 
-                        // Cascade spring vertical wave via Translate (zero anchor/y conflict!)
+                        // Whisper-subtle cascade vertical follow-through via Translate
                         transform: Translate {
                             y: lineDelegate.cascadeY
                         }
@@ -1127,11 +1180,13 @@ Item {
                                                                   ? Math.min(0.82, lineDelegate.distanceOpacity + 0.32)
                                                                   : lineDelegate.distanceOpacity
                         property real smoothBaseOpacity: baseVisualOpacity
-                        Behavior on smoothBaseOpacity { NumberAnimation { duration: 280; easing.type: Easing.OutCubic } }
+                        Behavior on smoothBaseOpacity { NumberAnimation { duration: 420; easing.type: Easing.OutCubic } }
 
-                        opacity: smoothBaseOpacity * lineDelegate.edgeFade
+                        // Active line immediately hands opacity control to per-word #75FFFFFF (= 0.46)
+                        // so transitioning from dist=1 (0.46) -> active NEVER dips dark!
+                        opacity: (lineDelegate.isActive ? 1.0 : smoothBaseOpacity) * lineDelegate.edgeFade
 
-                        Behavior on scale { NumberAnimation { duration: 340; easing.type: Easing.OutCubic } }
+                        Behavior on scale { NumberAnimation { duration: 460; easing.type: Easing.OutQuart } }
 
                         // Per-line optical depth-of-field Gaussian blur (dist <= 4, focuses immediately on hover/scroll)
                         readonly property real targetBlur: {
@@ -1261,27 +1316,24 @@ Item {
                                             var t = modelData.text.trim()
                                             return t.length > 0 && t.length <= 2 && t.charCodeAt(0) >= 0x2E80
                                         }
-                                        readonly property real maxScaleDelta: isShortCjk ? 0.14 : 0.09
+                                        readonly property real maxScaleDelta: isShortCjk ? 0.045 : 0.032
 
-                                        // Continuous target lift & glow (no Behavior — driven by 2nd-order spring!)
+                                        // Whisper-subtle continuous lift & glow (barely noticeable breathing, zero deliberate jump)
                                         readonly property real targetLift: {
                                             if (!lineDelegate.isActive || wordProg <= 0.0) return 0.0
-                                            if (wordProg >= 1.0) return 0.06
-                                            var attack = Math.min(1.0, wordProg / 0.18)
-                                            var sustain = isLongNote ? (1.0 + 0.12 * Math.sin(wordProg * Math.PI)) : 1.0
-                                            var tail = wordProg > 0.84 ? (1.0 - ((wordProg - 0.84) / 0.16) * 0.26) : 1.0
-                                            return Math.min(1.14, attack * sustain * tail)
+                                            if (wordProg >= 1.0) return 0.0
+                                            var env = Math.sin(Math.min(1.0, wordProg) * Math.PI)
+                                            return isLongNote ? Math.min(1.0, env * 1.08) : (env * 0.88)
                                         }
                                         readonly property real targetGlow: {
                                             if (!lineDelegate.isActive || wordProg <= 0.0) return 0.0
-                                            if (wordProg >= 1.0) return 0.05
-                                            var attack = Math.min(1.0, wordProg / 0.16)
-                                            var basePeak = isLongNote ? 1.08 : 0.78
-                                            var tail = wordProg > 0.86 ? (1.0 - ((wordProg - 0.86) / 0.14) * 0.35) : 1.0
-                                            return Math.min(1.20, basePeak * attack * tail)
+                                            if (wordProg >= 1.0) return 0.02
+                                            var env = Math.sin(Math.min(1.0, wordProg) * Math.PI)
+                                            var basePeak = isLongNote ? 0.56 : 0.38
+                                            return basePeak * Math.sqrt(Math.max(0.0, env))
                                         }
 
-                                        // Explicit 2nd-order damped spring state (stiffness=280, damping=20 -> organic overshoot, zero phase lag)
+                                        // Critically-damped silk spring (stiffness=170, damping=26 -> zeta≈1.0, zero bounce!)
                                         property real springLift: 0.0
                                         property real springLiftVel: 0.0
                                         property real springGlow: 0.0
@@ -1303,11 +1355,11 @@ Item {
                                                     var steps = dt > 0.017 ? 2 : 1
                                                     var h = dt / steps
                                                     for (var i = 0; i < steps; ++i) {
-                                                        var al = 280.0 * (tl - wordSlot.springLift) - 20.0 * wordSlot.springLiftVel
+                                                        var al = 170.0 * (tl - wordSlot.springLift) - 26.0 * wordSlot.springLiftVel
                                                         wordSlot.springLiftVel += al * h
                                                         wordSlot.springLift += wordSlot.springLiftVel * h
 
-                                                        var ag = 240.0 * (tg - wordSlot.springGlow) - 22.0 * wordSlot.springGlowVel
+                                                        var ag = 160.0 * (tg - wordSlot.springGlow) - 25.0 * wordSlot.springGlowVel
                                                         wordSlot.springGlowVel += ag * h
                                                         wordSlot.springGlow += wordSlot.springGlowVel * h
                                                     }
@@ -1332,9 +1384,9 @@ Item {
                                             height: wordBase.implicitHeight
                                             transformOrigin: Item.Bottom
                                             scale: 1.0 + wordSlot.maxScaleDelta * Math.max(0.0, wordSlot.springLift)
-                                            // Translate transform avoids any anchors.bottom vs y: conflict!
+                                            // Feather-light 1.4px float via Translate (felt, never jarring!)
                                             transform: Translate {
-                                                y: -4.0 * Math.max(0.0, wordSlot.springLift)
+                                                y: -1.4 * Math.max(0.0, wordSlot.springLift)
                                             }
 
                                             // Padded glyph container so the 9-tap Gaussian bloom halo breathes freely without clipping
@@ -1353,7 +1405,7 @@ Item {
                                                     property real uProgress: wordSlot.wordProg
                                                     property real uGlowStrength: Math.max(0.0, wordSlot.springGlow)
                                                     property color uActiveColor: "#FFFFFF"
-                                                    property color uBaseColor: "#68FFFFFF"
+                                                    property color uBaseColor: "#75FFFFFF"
                                                     property vector2d uTexelSize: Qt.vector2d(1.0 / Math.max(1.0, glyphLayer.width),
                                                                                               1.0 / Math.max(1.0, glyphLayer.height))
                                                     fragmentShader: "qrc:/shaders/lyric_word_sweep.frag.qsb"
@@ -1363,10 +1415,10 @@ Item {
                                                     id: wordBase
                                                     anchors.centerIn: parent
                                                     text: wordSlot.modelData.text
-                                                    // White mask when shader active or line inactive/done; translucent #68FFFFFF when upcoming on active line
+                                                    // White mask when shader active or line inactive/done; #75FFFFFF (0.46) matches dist=1 seamlessly!
                                                     color: (glyphLayer.layer.enabled || !lineDelegate.isActive || wordSlot.wordProg >= 0.999)
                                                            ? "#FFFFFF"
-                                                           : "#68FFFFFF"
+                                                           : "#75FFFFFF"
                                                     font.pixelSize: lyricsColumn.lyricFontSize
                                                     font.weight: Font.Bold
                                                 }

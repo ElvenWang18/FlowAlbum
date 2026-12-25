@@ -442,24 +442,21 @@ Window {
                                         var t = modelData.text.trim()
                                         return t.length > 0 && t.length <= 2 && t.charCodeAt(0) >= 0x2E80
                                     }
-                                    // +10% CJK / +6% Latin gentle spring enlarge
-                                    readonly property real maxScaleDelta: isShortCjk ? 0.10 : 0.06
+                                    // Whisper-subtle +4.5% CJK / +3.2% Latin breathing enlarge
+                                    readonly property real maxScaleDelta: isShortCjk ? 0.045 : 0.032
                                     readonly property real targetLift: {
-                                        if (wordProgress <= 0.0) return 0.0
-                                        if (wordProgress >= 1.0) return 0.05
-                                        var attack = Math.min(1.0, wordProgress / 0.18)
-                                        var tail = wordProgress > 0.84 ? (1.0 - ((wordProgress - 0.84) / 0.16) * 0.28) : 1.0
-                                        return attack * tail
+                                        if (wordProgress <= 0.0 || wordProgress >= 1.0) return 0.0
+                                        return Math.sin(Math.min(1.0, wordProgress) * Math.PI) * 0.88
                                     }
                                     readonly property real targetGlow: {
                                         if (wordProgress <= 0.0) return 0.0
-                                        if (wordProgress >= 1.0) return 0.04
-                                        var attack = Math.min(1.0, wordProgress / 0.16)
-                                        var peak = durMs >= 540 ? 0.90 : 0.65
-                                        return peak * attack
+                                        if (wordProgress >= 1.0) return 0.02
+                                        var env = Math.sin(Math.min(1.0, wordProgress) * Math.PI)
+                                        var peak = durMs >= 540 ? 0.56 : 0.38
+                                        return peak * Math.sqrt(Math.max(0.0, env))
                                     }
 
-                                    // Explicit 2nd-order damped spring (stiffness=280, damping=20, NO Behavior inside 60fps loop!)
+                                    // Critically-damped silk spring (stiffness=170, damping=26 -> zero bounce!)
                                     property real springLift: 0.0
                                     property real springLiftVel: 0.0
                                     property real springGlow: 0.0
@@ -478,11 +475,11 @@ Window {
                                                 var steps = dt > 0.017 ? 2 : 1
                                                 var h = dt / steps
                                                 for (var i = 0; i < steps; ++i) {
-                                                    var al = 280.0 * (tl - dWordSlot.springLift) - 20.0 * dWordSlot.springLiftVel
+                                                    var al = 170.0 * (tl - dWordSlot.springLift) - 26.0 * dWordSlot.springLiftVel
                                                     dWordSlot.springLiftVel += al * h
                                                     dWordSlot.springLift += dWordSlot.springLiftVel * h
 
-                                                    var ag = 240.0 * (tg - dWordSlot.springGlow) - 22.0 * dWordSlot.springGlowVel
+                                                    var ag = 160.0 * (tg - dWordSlot.springGlow) - 25.0 * dWordSlot.springGlowVel
                                                     dWordSlot.springGlowVel += ag * h
                                                     dWordSlot.springGlow += dWordSlot.springGlowVel * h
                                                 }
@@ -506,9 +503,9 @@ Window {
                                         height: baseWordText.implicitHeight
                                         transformOrigin: Item.Bottom
                                         scale: 1.0 + dWordSlot.maxScaleDelta * Math.max(0.0, dWordSlot.springLift)
-                                        // Translate transform eliminates anchors.bottom vs y: conflict!
+                                        // Feather-light 1.2px float via Translate
                                         transform: Translate {
-                                            y: -2.8 * Math.max(0.0, dWordSlot.springLift)
+                                            y: -1.2 * Math.max(0.0, dWordSlot.springLift)
                                         }
 
                                         // Crisp outlined base glyph for high legibility on any bright/dark wallpaper
