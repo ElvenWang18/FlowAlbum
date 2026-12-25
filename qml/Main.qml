@@ -20,7 +20,37 @@ Window {
     flags: Qt.Window | Qt.FramelessWindowHint
 
     property bool nowPlayingOpen: false
+    property real npHeroX: 18
+    property real npHeroY: 740
+    property real npHeroSize: 40
+    property bool npHasHeroOrigin: false
     property bool searchBarOpen: false
+
+    function openNowPlayingWithHero() {
+        if (!appController.hasActivePlayback) return
+        var rect = playerBar.getMiniCoverWindowRect()
+        if (rect && rect.size > 0) {
+            npHeroX = rect.x
+            npHeroY = rect.y
+            npHeroSize = rect.size
+            npHasHeroOrigin = true
+        } else {
+            npHasHeroOrigin = false
+        }
+        nowPlayingOpen = true
+    }
+
+    function closeNowPlayingWithHero() {
+        if (!nowPlayingOpen) return
+        var rect = playerBar.getMiniCoverWindowRect()
+        if (rect && rect.size > 0) {
+            npHeroX = rect.x
+            npHeroY = rect.y
+            npHeroSize = rect.size
+            npHasHeroOrigin = true
+        }
+        nowPlayingOpen = false
+    }
     property bool eqPanelOpen: false
     property bool outputPanelOpen: false
     property bool cdEditorOpen: false
@@ -217,7 +247,7 @@ Window {
                     mainWindow.eqPanelOpen = false
                     event.accepted = true
                 } else if (mainWindow.nowPlayingOpen) {
-                    mainWindow.nowPlayingOpen = false
+                    mainWindow.closeNowPlayingWithHero()
                     event.accepted = true
                 } else if (mainWindow.searchBarOpen) {
                     mainWindow.searchBarOpen = false
@@ -250,7 +280,8 @@ Window {
                 event.accepted = true
             } else if (event.key === Qt.Key_F || event.key === Qt.Key_L) {
                 if (appController.hasActivePlayback) {
-                    mainWindow.nowPlayingOpen = !mainWindow.nowPlayingOpen
+                    if (mainWindow.nowPlayingOpen) mainWindow.closeNowPlayingWithHero()
+                    else mainWindow.openNowPlayingWithHero()
                     event.accepted = true
                 }
             }
@@ -883,15 +914,14 @@ Window {
                     dockColor: mainWindow.activeTheme.bgDock
                     accentColor: mainWindow.activeTheme.accent
                     separatorColor: mainWindow.activeTheme.borderSubtle
+                    heroCoverHidden: nowPlayingOverlay.isHeroFlightActive
 
                     onPlayingAlbumRequested: function(rect) {
                         mainWindow.openPlayingAlbumWithHero(rect)
                     }
 
                     onImmersiveRequested: {
-                        if (appController.hasActivePlayback) {
-                            mainWindow.nowPlayingOpen = true
-                        }
+                        mainWindow.openNowPlayingWithHero()
                     }
                     onEqRequested: {
                         mainWindow.outputPanelOpen = false
@@ -928,14 +958,18 @@ Window {
             onCloseRequested: mainWindow.eqPanelOpen = false
         }
 
-        // Fullscreen Immersive Lyrics Hall
+        // Fullscreen Immersive Lyrics Hall (Shared-Element Hero Cover Zoom from PlayerBar)
         NowPlayingOverlay {
             id: nowPlayingOverlay
             anchors.fill: parent
             hostWindow: mainWindow
             z: 50
             opened: mainWindow.nowPlayingOpen
-            onCloseRequested: mainWindow.nowPlayingOpen = false
+            heroOriginX: mainWindow.npHeroX
+            heroOriginY: mainWindow.npHeroY
+            heroOriginSize: mainWindow.npHeroSize
+            hasHeroOrigin: mainWindow.npHasHeroOrigin
+            onCloseRequested: mainWindow.closeNowPlayingWithHero()
             onOpenBookletRequested: bookletLightbox.open(appController.playingBookletPages, 0)
         }
 

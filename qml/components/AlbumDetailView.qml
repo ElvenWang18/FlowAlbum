@@ -1043,20 +1043,6 @@ Item {
             }
         }
 
-        // Subtle bottom-right wheel hint in Arc mode
-        Text {
-            visible: root.arcTrackEntries.length > 5 && opacity > 0.02
-            anchors.right: parent.right
-            anchors.bottom: parent.bottom
-            anchors.rightMargin: root.padH
-            anchors.bottomMargin: 12
-            opacity: unifiedStage.effectiveDiscDraw * root.arcTracksFade * root.enterProgress
-            text: "滚轮沿光盘弧线选曲 · " + (Math.round(root.smoothScrollIndex) + 1) + " / " + root.arcTrackEntries.length
-            color: "#5C5E68"
-            font.pixelSize: 11
-            font.features: ({ "tnum": 1 })
-        }
-
         // =====================================================================
         // LAYER 4B: FLAT SCROLLABLE TRACKLIST (Rises smoothly below cover in compact mode,
         //           or on right column in wide-flat mode — NEVER collides with header or PlayerBar!)

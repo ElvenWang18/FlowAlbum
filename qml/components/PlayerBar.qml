@@ -21,8 +21,14 @@ Rectangle {
 
     property bool draggingSeek: false
     property real dragSeekMs: 0
+    property bool heroCoverHidden: false
     property real deckCatchScale: 1.0
     property real deckCatchGlow: 0.0
+
+    function getMiniCoverWindowRect() {
+        var pt = miniArtBox.mapToItem(null, 0, 0)
+        return { x: pt.x, y: pt.y, size: miniArtBox.width }
+    }
 
     function triggerDeckCatchPulse() {
         deckCatchAnim.restart()
@@ -41,9 +47,26 @@ Rectangle {
     }
     readonly property bool compactMode: width < 680
     readonly property bool ultraNarrow: width < 460
+    readonly property int rightToolSpacing: ultraNarrow ? 2 : 6
+    readonly property int rightAvailableWidth: Math.max(0, Math.floor(width / 2) - 86 - (ultraNarrow ? 10 : 18))
+    readonly property int rightIconCount: 3 + (appController.hasActivePlayback ? 2 : 0) +
+                                          (appController.hasActivePlayback && appController.desktopLyricEnabled && appController.desktopLyricLocked ? 1 : 0)
+    readonly property int rightIconsWidth: rightIconCount * 32 + Math.max(0, rightIconCount - 1) * rightToolSpacing
+    readonly property bool showInlineVolumeSlider: !compactMode && (rightAvailableWidth >= rightIconsWidth + 86)
+    readonly property bool showQualityBadge: appController.playingQualityBadge !== "" &&
+                                             (rightAvailableWidth >= rightIconsWidth + (showInlineVolumeSlider ? 86 : 0) + qualityBadgeMeasure.implicitWidth + 22)
     readonly property string volumeIconName: (appController.isMuted || appController.volume <= 0.01)
                                              ? "volume-mute"
                                              : (appController.volume < 0.5 ? "volume-low" : "volume-high")
+
+    // Invisible metric probe so quality badge visibility never causes layout feedback loops
+    Text {
+        id: qualityBadgeMeasure
+        visible: false
+        text: appController.playingQualityBadge
+        font.pixelSize: 10
+        font.weight: Font.Medium
+    }
 
     QtObject {
         id: playerCreamGroup
@@ -83,6 +106,8 @@ Rectangle {
                 Layout.preferredWidth: 40
                 Layout.preferredHeight: 40
                 scale: root.deckCatchScale
+                opacity: root.heroCoverHidden ? 0.0 : 1.0
+                Behavior on opacity { NumberAnimation { duration: 75 } }
 
                 RoundedCoverArt {
                     anchors.fill: parent
@@ -284,15 +309,15 @@ Rectangle {
             }
         }
 
-        // Right: Quality micro-text + CreamButton tools (y: 11, melts down to 67px cleanly inside 86px dock)
+        // Right: Quality micro-text + CreamButton tools (mathematically collision-free with center controls!)
         Row {
             anchors.right: parent.right
             anchors.rightMargin: root.ultraNarrow ? 10 : 18
             y: 11
-            spacing: root.ultraNarrow ? 2 : 6
+            spacing: root.rightToolSpacing
 
             Text {
-                visible: !root.compactMode && appController.playingQualityBadge !== ""
+                visible: root.showQualityBadge
                 height: 32
                 verticalAlignment: Text.AlignVCenter
                 text: appController.playingQualityBadge
@@ -359,12 +384,12 @@ Rectangle {
             CreamButton {
                 id: volBtn
                 iconName: root.volumeIconName
-                label: root.compactMode ? "调节音量" : (appController.isMuted ? "取消静音" : "静音")
+                label: !root.showInlineVolumeSlider ? "调节音量" : (appController.isMuted ? "取消静音" : "静音")
                 iconSize: 16
                 active: volumePopup.visible
                 groupState: playerCreamGroup
                 onClicked: {
-                    if (root.compactMode) {
+                    if (!root.showInlineVolumeSlider) {
                         if (volumePopup.visible) volumePopup.close()
                         else volumePopup.open()
                     } else {
@@ -447,9 +472,9 @@ Rectangle {
                 }
             }
 
-            // Inline thin volume rail (wide mode only)
+            // Inline thin volume rail (only when guaranteed clear of center transport controls)
             Item {
-                visible: !root.compactMode
+                visible: root.showInlineVolumeSlider
                 width: 74
                 height: 32
 

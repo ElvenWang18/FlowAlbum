@@ -10,8 +10,60 @@ Item {
 
     property bool opened: false
     property Window hostWindow: null
+    property real heroOriginX: 18
+    property real heroOriginY: 740
+    property real heroOriginSize: 40
+    property bool hasHeroOrigin: false
     signal closeRequested()
     signal openBookletRequested()
+
+    // Continuous 0..1 Hero Spatial Expansion progress (0 = tucked in PlayerBar mini cover, 1 = full listening hall)
+    property real openProgress: opened ? 1.0 : 0.0
+    Behavior on openProgress {
+        NumberAnimation {
+            duration: root.opened ? 480 : 350
+            easing.type: root.opened ? Easing.OutQuint : Easing.InOutCubic
+        }
+    }
+
+    readonly property bool isHeroFlightActive: hasHeroOrigin && openProgress > 0.005 && openProgress < 0.992
+    readonly property real backdropReveal: Math.min(1.0, openProgress * 1.48)
+    readonly property real stageReveal: Math.max(0.0, Math.min(1.0, (openProgress - 0.36) / 0.64))
+    readonly property real chromeReveal: Math.max(0.0, Math.min(1.0, (openProgress - 0.42) / 0.58))
+
+    // Destination cover geometry in NowPlayingOverlay coordinates for seamless Shared-Element Hero flight
+    property real targetCoverX: 80
+    property real targetCoverY: 140
+    property real targetCoverSize: 320
+    property real targetCoverRadius: 10
+
+    function syncTargetCoverGeometry() {
+        var anchor = null
+        var destRadius = 10
+        var destSize = wideStage.coverSize
+        if (root.narrowMode) {
+            if (root.showLyricsColumn) {
+                anchor = narrowTopCoverAnchor
+                destSize = 44
+                destRadius = 6
+            } else {
+                anchor = narrowCenterCoverAnchor
+                destSize = narrowPureCol.miniCenterCover
+                destRadius = 10
+            }
+        } else {
+            anchor = wideCoverAnchor
+            destSize = wideStage.coverSize
+            destRadius = 10
+        }
+        if (anchor && anchor.width > 0) {
+            var pt = anchor.mapToItem(root, 0, 0)
+            targetCoverX = pt.x
+            targetCoverY = pt.y
+            targetCoverSize = destSize
+            targetCoverRadius = destRadius
+        }
+    }
 
     property bool userScrolling: false
     property bool topBarVisible: true
@@ -30,21 +82,27 @@ Item {
         property var meltedButton: null
     }
 
-    visible: opacity > 0.005
-    opacity: opened ? 1.0 : 0.0
-    Behavior on opacity { NumberAnimation { duration: 300; easing.type: Easing.OutCubic } }
+    visible: opened || openProgress > 0.005
+    enabled: opened
 
     onOpenedChanged: {
+        syncTargetCoverGeometry()
         if (opened) {
             userScrolling = false
             toolsOpen = false
             wakeTopBar()
             appController.syncLyricClock()
-            Qt.callLater(scrollToActiveLine)
+            Qt.callLater(function() {
+                syncTargetCoverGeometry()
+                scrollToActiveLine()
+            })
         } else {
             toolsOpen = false
         }
     }
+
+    onWidthChanged: if (visible) Qt.callLater(syncTargetCoverGeometry)
+    onHeightChanged: if (visible) Qt.callLater(syncTargetCoverGeometry)
 
     function wakeTopBar() {
         topBarVisible = true
@@ -119,21 +177,28 @@ Item {
         onAccepted: appController.importLyricFile(selectedFile)
     }
 
-    // Calm, low-saturation Apple Music-grade Fluid Backdrop (exclusively inside NowPlayingOverlay)
-    FluidBackdrop {
+    // Calm, low-saturation Apple Music-grade Fluid Backdrop blooming outward behind the expanding cover
+    Item {
         anchors.fill: parent
-        color0: appController.playingAccentColor
-        color1: appController.playingSecondaryColor
-        color2: appController.playingHighlightColor
-        color3: appController.playingAmbientColor
-        playing: appController.isPlaying
-        active: root.opened
-        intensity: 0.92
-    }
+        opacity: root.backdropReveal
+        scale: 1.04 - 0.04 * root.openProgress
+        transformOrigin: Item.Center
 
-    Rectangle {
-        anchors.fill: parent
-        color: "#380D0E12"
+        FluidBackdrop {
+            anchors.fill: parent
+            color0: appController.playingAccentColor
+            color1: appController.playingSecondaryColor
+            color2: appController.playingHighlightColor
+            color3: appController.playingAmbientColor
+            playing: appController.isPlaying
+            active: root.visible
+            intensity: 0.92
+        }
+
+        Rectangle {
+            anchors.fill: parent
+            color: "#380D0E12"
+        }
     }
 
     HoverHandler {
@@ -151,6 +216,7 @@ Item {
         anchors.right: parent.right
         height: 62
         z: 30
+        opacity: root.chromeReveal
 
         // Drag to move frameless window
         MouseArea {
@@ -167,8 +233,10 @@ Item {
 
             // 44x44 Static mini cover
             Item {
+                id: narrowTopCoverAnchor
                 Layout.preferredWidth: 44
                 Layout.preferredHeight: 44
+                opacity: (root.isHeroFlightActive && root.narrowMode && root.showLyricsColumn) ? 0.0 : 1.0
 
                 RoundedCoverArt {
                     anchors.fill: parent
@@ -307,9 +375,11 @@ Item {
 
                 // Static High-Resolution Artwork (never rotates; subtle pause scale 0.94)
                 Item {
+                    id: wideCoverAnchor
                     Layout.alignment: Qt.AlignHCenter
                     Layout.preferredWidth: wideStage.coverSize
                     Layout.preferredHeight: wideStage.coverSize
+                    opacity: (root.isHeroFlightActive && !root.narrowMode) ? 0.0 : 1.0
 
                     Behavior on Layout.preferredWidth { NumberAnimation { duration: 480; easing.type: Easing.InOutCubic } }
                     Behavior on Layout.preferredHeight { NumberAnimation { duration: 480; easing.type: Easing.InOutCubic } }
@@ -344,10 +414,12 @@ Item {
                     }
                 }
 
-                // Track Identity + Love SVG
+                // Track Identity + Love SVG (glides smoothly up behind expanding Hero cover)
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: 12
+                    opacity: root.stageReveal
+                    transform: Translate { y: (1.0 - root.stageReveal) * 22 }
 
                     ColumnLayout {
                         Layout.fillWidth: true
@@ -399,6 +471,8 @@ Item {
                 ColumnLayout {
                     Layout.fillWidth: true
                     spacing: 5
+                    opacity: root.stageReveal
+                    transform: Translate { y: (1.0 - root.stageReveal) * 26 }
 
                     Item {
                         id: overlaySeek
@@ -472,6 +546,8 @@ Item {
                 RowLayout {
                     Layout.alignment: Qt.AlignHCenter
                     spacing: 32
+                    opacity: root.stageReveal
+                    transform: Translate { y: (1.0 - root.stageReveal) * 28 }
 
                     Item {
                         width: 34; height: 34
@@ -532,6 +608,8 @@ Item {
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: 10
+                    opacity: root.stageReveal
+                    transform: Translate { y: (1.0 - root.stageReveal) * 28 }
 
                     Item {
                         Layout.preferredWidth: 24; Layout.preferredHeight: 24
@@ -620,6 +698,7 @@ Item {
 
         // Narrow Mode Instrumental / No-Lyrics Centered Cover
         ColumnLayout {
+            id: narrowPureCol
             visible: root.narrowMode && !root.showLyricsColumn
             anchors.centerIn: parent
             spacing: 16
@@ -627,9 +706,11 @@ Item {
             readonly property real miniCenterCover: Math.max(160, Math.min(260, wideStage.width - 56, wideStage.height - 96))
 
             Item {
+                id: narrowCenterCoverAnchor
                 Layout.alignment: Qt.AlignHCenter
                 Layout.preferredWidth: parent.miniCenterCover
                 Layout.preferredHeight: parent.miniCenterCover
+                opacity: (root.isHeroFlightActive && root.narrowMode && !root.showLyricsColumn) ? 0.0 : 1.0
 
                 Item {
                     anchors.fill: parent
@@ -673,13 +754,13 @@ Item {
         Item {
             id: lyricsColumn
             x: root.narrowMode ? 0 : (leftColumn.x + leftColumn.width + Math.max(40, wideStage.width * 0.055))
-            y: 0
+            y: (1.0 - root.stageReveal) * 32
             width: root.narrowMode ? wideStage.width : Math.max(120, wideStage.width - x)
             height: wideStage.height
 
-            opacity: root.showLyricsColumn ? 1.0 : 0.0
+            opacity: (root.showLyricsColumn ? 1.0 : 0.0) * root.stageReveal
             visible: opacity > 0.01
-            Behavior on opacity { NumberAnimation { duration: 380; easing.type: Easing.InOutCubic } }
+            Behavior on opacity { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
 
             readonly property int lyricFontSize: root.narrowMode ? 22 : 29
             readonly property int transFontSize: root.narrowMode ? 14 : 16
@@ -1018,6 +1099,8 @@ Item {
         anchors.bottom: parent.bottom
         height: 92
         z: 10
+        opacity: root.chromeReveal
+        transform: Translate { y: (1.0 - root.chromeReveal) * 24 }
 
         Rectangle {
             anchors.top: parent.top
@@ -1271,8 +1354,8 @@ Item {
         anchors.left: parent.left
         anchors.right: parent.right
         height: 54
-        opacity: root.topBarVisible ? 1.0 : 0.0
-        Behavior on opacity { NumberAnimation { duration: 320; easing.type: Easing.InOutQuad } }
+        opacity: (root.topBarVisible ? 1.0 : 0.0) * root.chromeReveal
+        Behavior on opacity { NumberAnimation { duration: 240; easing.type: Easing.InOutQuad } }
         z: 30
 
         HoverHandler { id: wideTopHover }
@@ -1493,6 +1576,48 @@ Item {
                     }
                 }
             }
+        }
+    }
+
+    // =========================================================================
+    // SHARED-ELEMENT HERO COVER FLYER (PlayerBar 40x40 mini cover <-> Fullscreen Artwork)
+    // =========================================================================
+    Item {
+        id: heroCoverFlyer
+        z: 80
+        visible: root.isHeroFlightActive
+        readonly property real t: root.openProgress
+        readonly property real liftArc: Math.sin(t * Math.PI)
+        // Curved upward arc: gently arcs upward as the cover grows from bottom-left dock into listening hall
+        readonly property real curSize: root.heroOriginSize + (root.targetCoverSize - root.heroOriginSize) * t
+        readonly property real curRadius: 6.0 + (root.targetCoverRadius - 6.0) * t
+        x: root.heroOriginX + (root.targetCoverX - root.heroOriginX) * t
+        y: root.heroOriginY + (root.targetCoverY - root.heroOriginY) * t - liftArc * 16.0
+        width: curSize
+        height: curSize
+        scale: appController.isPlaying ? (1.0 + liftArc * 0.03) : (1.0 - 0.06 * t)
+
+        RoundedCoverArt {
+            anchors.fill: parent
+            sourceUrl: appController.playingCoverUrl
+            radius: heroCoverFlyer.curRadius
+            fallbackColor: "#2C2C2E"
+            fallbackIcon: "music-note"
+            fallbackIconSize: Math.round(20 + 44 * heroCoverFlyer.t)
+            fallbackIconColor: "#58FFFFFF"
+            decodeSize: 768
+            shadowEnabled: true
+            shadowColor: "#A0000000"
+            shadowBlur: 0.35 + 0.55 * heroCoverFlyer.t
+            shadowVerticalOffset: 4 + 14 * heroCoverFlyer.t
+        }
+
+        Rectangle {
+            anchors.fill: parent
+            radius: heroCoverFlyer.curRadius
+            color: "transparent"
+            border.width: 1
+            border.color: "#22FFFFFF"
         }
     }
 }
