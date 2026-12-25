@@ -223,6 +223,8 @@ add_executable(FlowAlbumTests
     src/cd/CdDriveScheduler.cpp
     src/cd/CdTrackSource.h
     src/cd/CdTrackSource.cpp
+    src/cd/CdMetadataLookup.h
+    src/cd/CdMetadataLookup.cpp
     src/cd/CdRipper.h
     src/cd/CdRipper.cpp
     src/lyrics/LyricTypes.h
@@ -246,6 +248,7 @@ target_link_libraries(FlowAlbumTests PRIVATE
     Qt6::Gui
     Qt6::Sql
     Qt6::Concurrent
+    Qt6::Network
 )
 if (WIN32)
     target_link_libraries(FlowAlbumTests PRIVATE ole32 winmm uuid ksuser)

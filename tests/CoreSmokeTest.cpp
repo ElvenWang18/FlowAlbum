@@ -3,6 +3,7 @@
 #include "audio/PcmResampler44to48.h"
 #include "audio/SpscRingBuffer.h"
 #include "cd/CdDriveReader.h"
+#include "cd/CdMetadataLookup.h"
 #include "cd/CdRipper.h"
 #include "cd/CdTypes.h"
 #include "core/BookletScanner.h"
@@ -683,6 +684,56 @@ int main(int argc, char* argv[]) {
         }
     }
 
-    std::cout << "[PASS] All FlowAlbum V0.4 CDDA, ripper, dual-output, EQ & core checks passed!" << std::endl;
+    // 20. Multi-CD Disc Auto-Matcher & Multi-Disc Cache Persistence
+    {
+        cd::CdToc tocDisc2;
+        tocDisc2.discId = QStringLiteral("TestMultiCdDisc2Id0000000000");
+        for (int i = 1; i <= 8; ++i) {
+            cd::CdTrackToc tt;
+            tt.trackNumber = i;
+            tt.durationMs = (i == 1) ? 249000 : 210000;
+            tocDisc2.tracks.push_back(tt);
+        }
+
+        cd::CdDiscTracklist d1;
+        d1.discNumber = 1;
+        for (int i = 1; i <= 16; ++i) {
+            cd::CdReleaseTrack rt;
+            rt.trackNumber = i;
+            rt.title = QStringLiteral("D1 Track %1").arg(i);
+            rt.durationMs = 240000;
+            d1.tracks.push_back(rt);
+        }
+        cd::CdDiscTracklist d2;
+        d2.discNumber = 2;
+        for (int i = 1; i <= 8; ++i) {
+            cd::CdReleaseTrack rt;
+            rt.trackNumber = i;
+            rt.title = QStringLiteral("D2 Track %1").arg(i);
+            rt.durationMs = (i == 1) ? 248995 : 210000;
+            d2.tracks.push_back(rt);
+        }
+
+        const int bestIdx = cd::CdMetadataLookup::pickBestDiscIndexForToc(tocDisc2, {d1, d2});
+        CHECK(bestIdx == 1, "Multi-CD matcher auto-selects DISC 2 (8 tracks) over DISC 1 (16 tracks)");
+
+        cd::CdMetadataLookup lookup(root + QStringLiteral("/cd_meta_test"));
+        cd::CdMetadata m;
+        m.discId = tocDisc2.discId;
+        m.title = QStringLiteral("秋：故事 (苏打绿版)");
+        m.artist = QStringLiteral("苏打绿");
+        m.year = 2024;
+        m.discNumber = 2;
+        m.discTotal = 2;
+        m.tracks = d2.tracks;
+        m.availableDiscs = {d1, d2};
+        CHECK(lookup.saveCachedMetadata(m), "Save multi-CD metadata cache");
+        cd::CdMetadata loaded;
+        CHECK(lookup.loadCachedMetadata(m.discId, loaded), "Load multi-CD metadata cache");
+        CHECK(loaded.discNumber == 2 && loaded.discTotal == 2 && loaded.availableDiscs.size() == 2,
+              "Multi-CD discNumber/discTotal/availableDiscs round-trip cleanly");
+    }
+
+    std::cout << "[PASS] All FlowAlbum V0.4 CDDA, multi-CD search, ripper, dual-output, EQ & core checks passed!" << std::endl;
     return 0;
 }

@@ -66,7 +66,15 @@ struct CdReleaseTrack {
     std::int64_t durationMs = 0;
 };
 
+struct CdDiscTracklist {
+    int discNumber = 1;
+    QString title;
+    QVector<CdReleaseTrack> tracks;
+};
+
 struct CdReleaseCandidate {
+    QString sourceName;       // "MusicBrainz" | "网易云" | "Apple Music"
+    QString sourceId;         // Provider-specific album/release ID
     QString releaseId;
     QString releaseGroupId;
     QString title;
@@ -76,8 +84,13 @@ struct CdReleaseCandidate {
     QString label;
     QString mediumFormat;
     int mediumPosition = 1;
+    int discTotal = 1;
+    int totalTrackCount = 0;
+    QString remoteCoverUrl;
     QString coverPath;
     QVector<CdReleaseTrack> tracks;
+    QVector<CdDiscTracklist> discs;
+    bool tracksLoaded = true;
     int matchScore = 0;
 };
 
@@ -88,9 +101,12 @@ struct CdMetadata {
     QString title;
     QString artist;
     int year = 0;
+    int discNumber = 1;
+    int discTotal = 1;
     QString coverPath;
     core::AlbumPalette palette;
     QVector<CdReleaseTrack> tracks;
+    QVector<CdDiscTracklist> availableDiscs;
     QVector<CdReleaseCandidate> candidates;
     int selectedCandidateIndex = -1;
     bool userEdited = false;

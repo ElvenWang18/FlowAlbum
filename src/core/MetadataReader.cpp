@@ -128,7 +128,7 @@ void parseFlac(QFile& file, ParsedTrackMetadata& meta) {
                             if (y > 0) meta.year = y;
                         } else if (key == QStringLiteral("TRACKNUMBER")) {
                             meta.trackNumber = parseLeadingInt(val);
-                        } else if (key == QStringLiteral("DISCNUMBER")) {
+                        } else if (key == QStringLiteral("DISCNUMBER") || key == QStringLiteral("DISC")) {
                             const int dn = parseLeadingInt(val);
                             if (dn > 0) meta.discNumber = dn;
                         }
@@ -369,6 +369,16 @@ void probeWithMiniAudio(const QString& filePath, ParsedTrackMetadata& meta) {
 void applyFilenameFallbacks(const QString& filePath, ParsedTrackMetadata& meta) {
     const QFileInfo fi(filePath);
     const QString baseName = fi.completeBaseName();
+
+    if (meta.trackNumber <= 0 || meta.title.isEmpty() || meta.discNumber <= 1) {
+        static const QRegularExpression discRe(QStringLiteral(R"(^\s*(\d)-(\d{1,2})\s*[\.\-_ ]\s*(.+)$)"));
+        const auto dm = discRe.match(baseName);
+        if (dm.hasMatch()) {
+            if (meta.discNumber <= 1) meta.discNumber = std::max(1, dm.captured(1).toInt());
+            if (meta.trackNumber <= 0) meta.trackNumber = dm.captured(2).toInt();
+            if (meta.title.isEmpty()) meta.title = dm.captured(3).trimmed();
+        }
+    }
 
     if (meta.trackNumber <= 0 || meta.title.isEmpty()) {
         static const QRegularExpression re(QStringLiteral(R"(^\s*(\d{1,3})\s*[\.\-_ ]\s*(.+)$)"));

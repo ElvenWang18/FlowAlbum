@@ -37,6 +37,8 @@ class CdController : public QObject {
     Q_PROPERTY(QString albumTitle READ albumTitle NOTIFY metadataChanged)
     Q_PROPERTY(QString albumArtist READ albumArtist NOTIFY metadataChanged)
     Q_PROPERTY(int albumYear READ albumYear NOTIFY metadataChanged)
+    Q_PROPERTY(int discNumber READ discNumber NOTIFY metadataChanged)
+    Q_PROPERTY(int discTotal READ discTotal NOTIFY metadataChanged)
     Q_PROPERTY(QString coverUrl READ coverUrl NOTIFY metadataChanged)
     Q_PROPERTY(QString coverLocalPath READ coverLocalPath NOTIFY metadataChanged)
     Q_PROPERTY(QString metaText READ metaText NOTIFY metadataChanged)
@@ -47,7 +49,12 @@ class CdController : public QObject {
     Q_PROPERTY(QString ambientColor READ ambientColor NOTIFY metadataChanged)
     Q_PROPERTY(QVariantList candidates READ candidates NOTIFY metadataChanged)
     Q_PROPERTY(int selectedCandidateIndex READ selectedCandidateIndex NOTIFY metadataChanged)
+    Q_PROPERTY(QVariantList availableDiscs READ availableDiscs NOTIFY metadataChanged)
     Q_PROPERTY(QVariantList editableTracks READ editableTracks NOTIFY metadataChanged)
+
+    Q_PROPERTY(bool isSearchingOnline READ isSearchingOnline NOTIFY searchStateChanged)
+    Q_PROPERTY(QString searchStatusText READ searchStatusText NOTIFY searchStateChanged)
+    Q_PROPERTY(QVariantList searchResults READ searchResults NOTIFY searchStateChanged)
 
     Q_PROPERTY(bool isRipping READ isRipping NOTIFY ripStateChanged)
     Q_PROPERTY(double ripProgress READ ripProgress NOTIFY ripStateChanged)
@@ -79,6 +86,8 @@ public:
     QString albumTitle() const { return m_metadata.title; }
     QString albumArtist() const { return m_metadata.artist; }
     int albumYear() const { return m_metadata.year; }
+    int discNumber() const { return std::max(1, m_metadata.discNumber); }
+    int discTotal() const { return std::max(discNumber(), m_metadata.discTotal); }
     QString coverUrl() const;
     QString coverLocalPath() const { return m_metadata.coverPath; }
     QString metaText() const;
@@ -91,7 +100,12 @@ public:
 
     QVariantList candidates() const;
     int selectedCandidateIndex() const { return m_metadata.selectedCandidateIndex; }
+    QVariantList availableDiscs() const;
     QVariantList editableTracks() const;
+
+    bool isSearchingOnline() const { return m_isSearchingOnline; }
+    QString searchStatusText() const { return m_searchStatusText; }
+    QVariantList searchResults() const;
 
     bool isRipping() const { return m_isRipping; }
     double ripProgress() const { return m_ripProgress; }
@@ -116,9 +130,14 @@ public:
     Q_INVOKABLE void cancelRip();
     Q_INVOKABLE void setRipOutputRoot(const QUrl& folderUrl);
     Q_INVOKABLE void selectReleaseCandidate(int index);
+    Q_INVOKABLE void selectAvailableDisc(int discIndex);
+    Q_INVOKABLE void searchOnline(const QString& query, const QString& sourceFilter = QStringLiteral("all"));
+    Q_INVOKABLE void applySearchResult(int index);
     Q_INVOKABLE void applyMetadataEdits(const QString& title,
                                         const QString& artist,
                                         int year,
+                                        int discNumber,
+                                        int discTotal,
                                         const QVariantList& trackTitles,
                                         const QUrl& customCoverUrl);
     Q_INVOKABLE void refreshMetadataOnline();
@@ -133,6 +152,7 @@ signals:
     void discStateChanged();
     void metadataChanged();
     void ripStateChanged();
+    void searchStateChanged();
 
     void cdDiscInserted();
     void cdDiscRemoved();
@@ -166,6 +186,10 @@ private:
 
     bool m_isLoadingMetadata = false;
     QString m_metadataStatusText;
+
+    bool m_isSearchingOnline = false;
+    QString m_searchStatusText;
+    QVector<cd::CdReleaseCandidate> m_searchResults;
 
     bool m_isRipping = false;
     double m_ripProgress = 0.0;

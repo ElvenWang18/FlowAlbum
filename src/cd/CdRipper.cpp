@@ -469,9 +469,15 @@ void CdRipper::ripWorker(CdToc toc, CdMetadata metadata, QString outputRootDir, 
         }
 
         const QString safeTitle = sanitizeWindowsPathSegment(trackTitle, QStringLiteral("Track_%1").arg(trk.trackNumber));
-        const QString fileName = QStringLiteral("%1 - %2.%3")
-                                     .arg(trk.trackNumber, 2, 10, QLatin1Char('0'))
-                                     .arg(safeTitle, ext);
+        const bool isMultiDisc = (metadata.discTotal > 1 || metadata.discNumber > 1);
+        const QString fileName = isMultiDisc
+                                     ? QStringLiteral("%1-%2 - %3.%4")
+                                           .arg(std::max(1, metadata.discNumber))
+                                           .arg(trk.trackNumber, 2, 10, QLatin1Char('0'))
+                                           .arg(safeTitle, ext)
+                                     : QStringLiteral("%1 - %2.%3")
+                                           .arg(trk.trackNumber, 2, 10, QLatin1Char('0'))
+                                           .arg(safeTitle, ext);
         const QString outFilePath = QDir(albumFolder).filePath(fileName);
 
         const auto emitProgress = [&](double trackProg) {
@@ -576,6 +582,13 @@ void CdRipper::ripWorker(CdToc toc, CdMetadata metadata, QString outputRootDir, 
                  << QStringLiteral("-metadata") << QStringLiteral("album=%1").arg(metadata.title)
                  << QStringLiteral("-metadata") << QStringLiteral("album_artist=%1").arg(metadata.artist)
                  << QStringLiteral("-metadata") << QStringLiteral("track=%1/%2").arg(trk.trackNumber).arg(totalTracks);
+            if (metadata.discTotal > 1 || metadata.discNumber > 1) {
+                const int dn = std::max(1, metadata.discNumber);
+                const int dt = std::max(dn, metadata.discTotal);
+                args << QStringLiteral("-metadata") << QStringLiteral("disc=%1/%2").arg(dn).arg(dt)
+                     << QStringLiteral("-metadata") << QStringLiteral("discnumber=%1").arg(dn)
+                     << QStringLiteral("-metadata") << QStringLiteral("disctotal=%1").arg(dt);
+            }
             if (metadata.year > 0) {
                 args << QStringLiteral("-metadata") << QStringLiteral("date=%1").arg(metadata.year);
             }

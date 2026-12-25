@@ -99,9 +99,6 @@ void CdController::initialize(core::LibraryDatabase* db, const QString& dataDir)
     connect(m_lookup.get(), &cd::CdMetadataLookup::coverResolved, this,
             [this](const QString& discId, const QString& releaseId, const QString& coverPath, const core::AlbumPalette& pal) {
         if (!m_hasDisc || discId != m_toc.discId) return;
-        if (m_metadata.userEdited && !m_metadata.coverPath.isEmpty()) {
-            return;
-        }
         if (releaseId.isEmpty() || releaseId == m_metadata.releaseId) {
             m_metadata.coverPath = coverPath;
             m_metadata.palette = pal;
@@ -125,6 +122,46 @@ void CdController::initialize(core::LibraryDatabase* db, const QString& dataDir)
         m_isLoadingMetadata = false;
         m_metadataStatusText = reason;
         emit metadataChanged();
+    });
+
+    connect(m_lookup.get(), &cd::CdMetadataLookup::searchStarted, this, [this](const QString& query) {
+        m_isSearchingOnline = true;
+        m_searchResults.clear();
+        m_searchStatusText = QStringLiteral("正在多曲库检索「%1」...").arg(query);
+        emit searchStateChanged();
+    });
+
+    connect(m_lookup.get(), &cd::CdMetadataLookup::searchResultsUpdated, this,
+            [this](const QVector<cd::CdReleaseCandidate>& results, bool finished, const QString& status) {
+        m_searchResults = results;
+        m_isSearchingOnline = !finished;
+        m_searchStatusText = status;
+        emit searchStateChanged();
+    });
+
+    connect(m_lookup.get(), &cd::CdMetadataLookup::searchDetailResolved, this,
+            [this](const cd::CdMetadata& resolved, const QString& status) {
+        if (!m_hasDisc || resolved.discId != m_toc.discId) return;
+        m_isSearchingOnline = false;
+        m_isLoadingMetadata = false;
+        // Preserve existing MusicBrainz candidates while updating metadata & availableDiscs
+        const auto prevCandidates = m_metadata.candidates;
+        m_metadata = resolved;
+        m_metadata.candidates = prevCandidates;
+        m_metadata.selectedCandidateIndex = -1;
+        m_metadataStatusText = status;
+        m_searchStatusText = status;
+        ++m_coverRev;
+        rebuildTrackModel();
+        emit metadataChanged();
+        emit searchStateChanged();
+        emit cdMetadataUpdated();
+    });
+
+    connect(m_lookup.get(), &cd::CdMetadataLookup::searchDetailFailed, this, [this](const QString& reason) {
+        m_isSearchingOnline = false;
+        m_searchStatusText = reason;
+        emit searchStateChanged();
     });
 
     connect(m_ripper.get(), &cd::CdRipper::ripStarted, this, [this]() {
@@ -190,6 +227,11 @@ QString CdController::metaText() const {
     if (m_metadata.year > 0) {
         parts << QString::number(m_metadata.year);
     }
+    if (m_metadata.discTotal > 1 || m_metadata.discNumber > 1) {
+        parts << QStringLiteral("DISC %1/%2")
+                     .arg(std::max(1, m_metadata.discNumber))
+                     .arg(std::max(std::max(1, m_metadata.discNumber), m_metadata.discTotal));
+    }
     parts << QStringLiteral("%1 首音轨").arg(m_toc.tracks.size());
     const std::int64_t mins = (m_toc.totalDurationMs() + 30000) / 60000;
     if (mins > 0) {
@@ -213,7 +255,49 @@ QVariantList CdController::candidates() const {
         m.insert(QStringLiteral("country"), c.country);
         m.insert(QStringLiteral("label"), c.label);
         m.insert(QStringLiteral("mediumFormat"), c.mediumFormat);
+        m.insert(QStringLiteral("discTotal"), std::max(1, c.discTotal));
         m.insert(QStringLiteral("selected"), i == m_metadata.selectedCandidateIndex);
+        list.push_back(std::move(m));
+    }
+    return list;
+}
+
+QVariantList CdController::availableDiscs() const {
+    QVariantList list;
+    list.reserve(m_metadata.availableDiscs.size());
+    const int tocCount = static_cast<int>(m_toc.tracks.size());
+    for (int i = 0; i < m_metadata.availableDiscs.size(); ++i) {
+        const auto& d = m_metadata.availableDiscs[i];
+        QVariantMap m;
+        m.insert(QStringLiteral("index"), i);
+        m.insert(QStringLiteral("discNumber"), d.discNumber);
+        m.insert(QStringLiteral("trackCount"), static_cast<int>(d.tracks.size()));
+        m.insert(QStringLiteral("title"), d.title);
+        m.insert(QStringLiteral("matchesToc"), static_cast<int>(d.tracks.size()) == tocCount);
+        m.insert(QStringLiteral("selected"), d.discNumber == std::max(1, m_metadata.discNumber));
+        list.push_back(std::move(m));
+    }
+    return list;
+}
+
+QVariantList CdController::searchResults() const {
+    QVariantList list;
+    list.reserve(m_searchResults.size());
+    const int tocCount = static_cast<int>(m_toc.tracks.size());
+    for (int i = 0; i < m_searchResults.size(); ++i) {
+        const auto& c = m_searchResults[i];
+        QVariantMap m;
+        m.insert(QStringLiteral("index"), i);
+        m.insert(QStringLiteral("sourceName"), c.sourceName);
+        m.insert(QStringLiteral("title"), c.title);
+        m.insert(QStringLiteral("artist"), c.artist);
+        m.insert(QStringLiteral("year"), c.year);
+        m.insert(QStringLiteral("totalTrackCount"), c.totalTrackCount);
+        m.insert(QStringLiteral("discTotal"), std::max(1, c.discTotal));
+        m.insert(QStringLiteral("country"), c.country);
+        m.insert(QStringLiteral("label"), c.label);
+        m.insert(QStringLiteral("exactCountMatch"), c.totalTrackCount > 0 && c.totalTrackCount == tocCount);
+        m.insert(QStringLiteral("likelyMultiDisc"), c.discTotal > 1 || (tocCount > 0 && c.totalTrackCount > tocCount));
         list.push_back(std::move(m));
     }
     return list;
@@ -266,7 +350,7 @@ QVector<core::TrackInfo> CdController::buildVirtualTracks() const {
         core::TrackInfo t;
         t.id = virtualTrackIdForNumber(tocTrack.trackNumber);
         t.albumId = kVirtualCdAlbumId;
-        t.discNumber = 1;
+        t.discNumber = std::max(1, m_metadata.discNumber);
         t.trackNumber = tocTrack.trackNumber;
         if (i < m_metadata.tracks.size() && !m_metadata.tracks[i].title.trimmed().isEmpty()) {
             t.title = m_metadata.tracks[i].title.trimmed();
@@ -333,6 +417,7 @@ void CdController::onDiscRemoved(const QString&) {
     }
     if (m_lookup) {
         m_lookup->cancelPending();
+        m_lookup->cancelSearch();
     }
     if (m_ripper) {
         m_ripper->cancelRip();
@@ -342,6 +427,9 @@ void CdController::onDiscRemoved(const QString&) {
     m_hasDisc = false;
     m_isEjecting = false;
     m_isLoadingMetadata = false;
+    m_isSearchingOnline = false;
+    m_searchStatusText.clear();
+    m_searchResults.clear();
     m_isRipping = false;
     m_ripProgress = 0.0;
     m_ripStatusText.clear();
@@ -352,6 +440,7 @@ void CdController::onDiscRemoved(const QString&) {
 
     emit discStateChanged();
     emit metadataChanged();
+    emit searchStateChanged();
     emit ripStateChanged();
     emit cdDiscRemoved();
 }
@@ -489,7 +578,10 @@ void CdController::selectReleaseCandidate(int index) {
     m_metadata.title = cand.title;
     m_metadata.artist = cand.artist;
     m_metadata.year = cand.year;
+    m_metadata.discNumber = std::max(1, cand.mediumPosition);
+    m_metadata.discTotal = std::max(m_metadata.discNumber, cand.discTotal);
     m_metadata.tracks = cand.tracks;
+    m_metadata.availableDiscs = cand.discs;
     m_metadata.userEdited = false;
 
     if (!cand.coverPath.isEmpty() && QFileInfo::exists(cand.coverPath)) {
@@ -508,9 +600,65 @@ void CdController::selectReleaseCandidate(int index) {
     emit cdMetadataUpdated();
 }
 
+void CdController::selectAvailableDisc(int discIndex) {
+    if (!m_hasDisc || discIndex < 0 || discIndex >= m_metadata.availableDiscs.size()) {
+        return;
+    }
+    const auto& chosen = m_metadata.availableDiscs[discIndex];
+    m_metadata.discNumber = std::max(1, chosen.discNumber);
+    m_metadata.discTotal = std::max(m_metadata.discNumber, static_cast<int>(m_metadata.availableDiscs.size()));
+    m_metadata.userEdited = true;
+
+    m_metadata.tracks.clear();
+    m_metadata.tracks.reserve(m_toc.tracks.size());
+    for (int i = 0; i < m_toc.tracks.size(); ++i) {
+        cd::CdReleaseTrack rt;
+        rt.trackNumber = m_toc.tracks[i].trackNumber;
+        rt.durationMs = m_toc.tracks[i].durationMs;
+        if (i < chosen.tracks.size()) {
+            rt.title = chosen.tracks[i].title;
+            rt.artist = chosen.tracks[i].artist.isEmpty() ? m_metadata.artist : chosen.tracks[i].artist;
+        } else {
+            rt.title = QStringLiteral("曲目 %1").arg(rt.trackNumber, 2, 10, QLatin1Char('0'));
+            rt.artist = m_metadata.artist;
+        }
+        m_metadata.tracks.push_back(std::move(rt));
+    }
+
+    if (m_lookup) {
+        m_lookup->saveCachedMetadata(m_metadata);
+    }
+    m_metadataStatusText = QStringLiteral("已切换至 DISC %1/%2（%3 首）")
+                               .arg(m_metadata.discNumber)
+                               .arg(m_metadata.discTotal)
+                               .arg(chosen.tracks.size());
+    rebuildTrackModel();
+    emit metadataChanged();
+    emit cdMetadataUpdated();
+}
+
+void CdController::searchOnline(const QString& query, const QString& sourceFilter) {
+    if (!m_hasDisc || !m_lookup) {
+        return;
+    }
+    m_lookup->searchAlbumsFuzzy(m_toc, query, sourceFilter);
+}
+
+void CdController::applySearchResult(int index) {
+    if (!m_hasDisc || !m_lookup || index < 0 || index >= m_searchResults.size()) {
+        return;
+    }
+    m_isSearchingOnline = true;
+    m_searchStatusText = QStringLiteral("正在拉取完整多碟曲目与高清封面...");
+    emit searchStateChanged();
+    m_lookup->resolveSearchCandidate(m_toc, m_searchResults[index]);
+}
+
 void CdController::applyMetadataEdits(const QString& title,
                                       const QString& artist,
                                       int year,
+                                      int discNumber,
+                                      int discTotal,
                                       const QVariantList& trackTitles,
                                       const QUrl& customCoverUrl) {
     if (!m_hasDisc) {
@@ -521,6 +669,8 @@ void CdController::applyMetadataEdits(const QString& title,
     m_metadata.title = cleanTitle.isEmpty() ? QStringLiteral("实体音频 CD") : cleanTitle;
     m_metadata.artist = cleanArtist.isEmpty() ? QStringLiteral("未知艺术家") : cleanArtist;
     m_metadata.year = (year >= 1900 && year <= 2100) ? year : 0;
+    m_metadata.discNumber = std::max(1, discNumber);
+    m_metadata.discTotal = std::max(m_metadata.discNumber, discTotal);
     m_metadata.userEdited = true;
 
     if (m_metadata.tracks.size() != m_toc.tracks.size()) {
