@@ -2,7 +2,7 @@
 ; Builds a self-contained, zero-dependency, modern Windows 10/11 Setup executable.
 
 #define MyAppName "FlowAlbum"
-#define MyAppVersion "0.5.0"
+#define MyAppVersion "1.0.0"
 #define MyAppPublisher "FlowAlbum"
 #define MyAppExeName "FlowAlbum.exe"
 
@@ -38,7 +38,7 @@ Name: "chinesesimp"; MessagesFile: "compiler:Default.isl"
 [Messages]
 SetupWindowTitle=安装 — %1
 WelcomeLabel1=欢迎安装 [name]
-WelcomeLabel2=即将把 [name/ver] 安装到这台电脑上。%n%nFlowAlbum 是一款原生高性能专辑音乐播放器，支持 3D 书脊唱片柜、高清封面与逐字歌词、10 段 EQ 调音、双耳机同步输出以及实体 CD 播放与抓轨。%n%n点击「下一步」继续安装。
+WelcomeLabel2=即将把 [name/ver] 安装到这台电脑上。%n%nFlowAlbum V1.0 是一款原生高性能专辑音乐播放器，支持全格式无损音频与 CUE 分轨、Apple Music 级逐字动态歌词、3D 书脊唱片柜与 7 大主题、本地专辑标签/封面编辑与批量补全、10 段 GEQ/PEQ、双耳机同步输出以及实体 CD 播放与抓轨。%n%n点击「下一步」继续安装。
 ClickNext=点击「下一步」继续，或点击「取消」退出安装。
 ButtonBack=< 上一步(&B)
 ButtonNext=下一步(&N) >

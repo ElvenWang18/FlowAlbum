@@ -2,16 +2,20 @@
 #include "audio/GaplessAudioEngine.h"
 #include "audio/PcmResampler44to48.h"
 #include "audio/SpscRingBuffer.h"
+#include "audio/UniversalTrackSource.h"
 #include "cd/CdDriveReader.h"
 #include "cd/CdMetadataLookup.h"
 #include "cd/CdRipper.h"
 #include "cd/CdTypes.h"
 #include "core/BookletScanner.h"
 #include "core/ColorExtractor.h"
+#include "core/CueSheetParser.h"
 #include "core/LibraryDatabase.h"
 #include "core/LibraryScanner.h"
 #include "core/MetadataReader.h"
+#include "core/TagWriter.h"
 #include "lyrics/LyricParser.h"
+#include "lyrics/TextNormalizer.h"
 #include "ui/AlbumListModel.h"
 #include "ui/AudioOutputController.h"
 #include "ui/EqController.h"
@@ -28,6 +32,7 @@
 #include <QSqlDatabase>
 #include <QSqlQuery>
 #include <QTemporaryDir>
+#include <QThread>
 #include <QTimer>
 
 #include <cmath>
@@ -781,6 +786,168 @@ int main(int argc, char* argv[]) {
         CHECK(foundSynthWords, "Plain LRC synthesizes per-character timing tokens for Apple Music animation");
     }
 
-    std::cout << "[PASS] All FlowAlbum V0.5 universal audio, YRC lyrics, CDDA, multi-CD, dual-output, EQ & core checks passed!" << std::endl;
+    // 22. V1.0 CUE Sheet Parser (multi-track virtual slicing + REM DATE + INDEX 01)
+    {
+        const QString cueDir = root + QStringLiteral("/CueAlbum");
+        QDir().mkpath(cueDir);
+        const QString cueWav = cueDir + QStringLiteral("/AutumnStory.wav");
+        CHECK(writeTestWav(cueWav, 440.0, 1.2), "Write monolithic WAV for CUE test");
+
+        const QString cuePath = cueDir + QStringLiteral("/AutumnStory.cue");
+        QFile cf(cuePath);
+        CHECK(cf.open(QIODevice::WriteOnly), "Create CUE file");
+        const QByteArray cueContent = QStringLiteral(
+            "REM DATE 2013\n"
+            "PERFORMER \"苏打绿\"\n"
+            "TITLE \"秋：故事\"\n"
+            "FILE \"AutumnStory.wav\" WAVE\n"
+            "  TRACK 01 AUDIO\n"
+            "    TITLE \"故事\"\n"
+            "    PERFORMER \"苏打绿\"\n"
+            "    INDEX 01 00:00:00\n"
+            "  TRACK 02 AUDIO\n"
+            "    TITLE \"从一片落叶开始\"\n"
+            "    PERFORMER \"苏打绿\"\n"
+            "    INDEX 01 00:00:45\n"
+        ).toUtf8();
+        cf.write(cueContent);
+        cf.close();
+
+        core::CueSheetAlbum parsedCue;
+        CHECK(core::CueSheetParser::parseCueFile(cuePath, parsedCue), "CueSheetParser parsed UTF-8 CUE");
+        CHECK(parsedCue.title == QStringLiteral("秋：故事") && parsedCue.performer == QStringLiteral("苏打绿") && parsedCue.year == 2013,
+              "CUE album title, performer & REM DATE");
+        CHECK(parsedCue.tracks.size() == 2, "CUE parsed 2 tracks");
+        CHECK(parsedCue.tracks[0].startMs == 0 && parsedCue.tracks[0].endMs == 600, "CUE track 1 range 0..600ms (45 frames = 600ms)");
+        CHECK(parsedCue.tracks[1].startMs == 600 && parsedCue.tracks[1].endMs == 0, "CUE track 2 range 600ms..EOF");
+    }
+
+    // 23. V1.0 TextNormalizer (Traditional <-> Simplified, query cleaning, version tags)
+    {
+        CHECK(lyrics::TextNormalizer::toSimplified(QStringLiteral("蘇打綠 愛愛愛")) == QStringLiteral("苏打绿 爱爱爱"),
+              "TextNormalizer Traditional -> Simplified");
+        CHECK(lyrics::TextNormalizer::toTraditional(QStringLiteral("苏打绿 故事")) == QStringLiteral("蘇打綠 故事"),
+              "TextNormalizer Simplified -> Traditional");
+        CHECK(lyrics::TextNormalizer::cleanQueryTitle(QStringLiteral("01 - 愛愛愛 (Remastered)")) == QStringLiteral("爱爱爱"),
+              "TextNormalizer strips track prefix & edition suffix");
+        CHECK(lyrics::TextNormalizer::cleanQueryArtist(QStringLiteral("未知歌手")).isEmpty(),
+              "TextNormalizer filters placeholder artist");
+        CHECK(lyrics::TextNormalizer::detectVersionTag(QStringLiteral("爱爱爱 (Live版)")) == QStringLiteral("live"),
+              "TextNormalizer detects live version tag");
+    }
+
+    // 24. V1.0 Multi-Source Word-by-Word Parsers (QQ QRC + Kugou KRC + YRC parenthesis + Chinese mode)
+    {
+        // QQ Music QRC word-by-word
+        const QString qrcSample = QStringLiteral(
+            "[1000,2500]故事(1000,900)从(1900,500)落叶(2400,1100)\n"
+        );
+        const auto qrcDoc = lyrics::LyricParser::parseText(qrcSample, QStringLiteral("song.qrc"));
+        CHECK(qrcDoc.format == lyrics::LyricFormat::Qrc && qrcDoc.isSynced && qrcDoc.isWordByWord,
+              "QQ Music QRC word-by-word format detected");
+        CHECK(!qrcDoc.lines.isEmpty() && qrcDoc.lines[0].text == QStringLiteral("故事从落叶") &&
+              qrcDoc.lines[0].words.size() == 3,
+              "QRC parsed word timings cleanly");
+
+        // Kugou KRC binary XOR + zlib decode + parse
+        const QByteArray krcPlain = QStringLiteral("[2000,1800]<0,600,0>我<600,600,0>好<1200,600,0>想你\n").toUtf8();
+        QByteArray qComp = qCompress(krcPlain, 6);
+        QByteArray rawZlib = qComp.mid(4); // strip Qt 4-byte BE uncompressed length prefix
+        static constexpr std::uint8_t kKrcKey[16] = {
+            64, 71, 97, 119, 94, 50, 116, 71, 81, 54, 49, 45, 206, 210, 110, 105
+        };
+        QByteArray krcBin("krc1", 4);
+        for (int i = 0; i < rawZlib.size(); ++i) {
+            krcBin.append(static_cast<char>(static_cast<std::uint8_t>(rawZlib[i]) ^ kKrcKey[i % 16]));
+        }
+        const auto krcDoc = lyrics::LyricParser::parse(krcBin, QStringLiteral("song.krc"));
+        CHECK(krcDoc.format == lyrics::LyricFormat::Krc && krcDoc.isSynced && krcDoc.isWordByWord,
+              "Kugou KRC XOR+zlib decoded and parsed as word-by-word");
+        bool foundKrcLine = false;
+        for (const auto& l : krcDoc.lines) {
+            if (l.text == QStringLiteral("我好想你")) {
+                foundKrcLine = (l.words.size() == 3 && l.words[0].startMs == 2000 && l.words[2].endMs == 3800);
+            }
+        }
+        CHECK(foundKrcLine, "KRC word timestamps accurate");
+
+        // LyricModel Chinese mode (Original / Simplified / Traditional)
+        ui::LyricModel cmModel;
+        const auto tradDoc = lyrics::LyricParser::parseText(QStringLiteral("[00:01.00]蘇打綠的故事\n"), QStringLiteral("t.lrc"));
+        cmModel.setDocument(tradDoc);
+        cmModel.updatePlaybackPosition(1500);
+        CHECK(cmModel.activeLineText() == QStringLiteral("蘇打綠的故事"), "LyricModel original preserves Traditional");
+        cmModel.setChineseMode(QStringLiteral("simplified"));
+        CHECK(cmModel.activeLineText() == QStringLiteral("苏打绿的故事"), "LyricModel simplified converts live");
+        cmModel.setChineseMode(QStringLiteral("traditional"));
+        CHECK(cmModel.activeLineText() == QStringLiteral("蘇打綠的故事"), "LyricModel traditional converts live");
+    }
+
+    // 25. V1.0 TagLib 2.0 Atomic TagWriter Round-Trip
+    {
+        CHECK(core::TagWriter::isAvailable(), "TagLib 2.0 TagWriter compiled and available");
+        const QString tagWav = root + QStringLiteral("/taglib_roundtrip.wav");
+        CHECK(writeTestWav(tagWav, 523.25, 0.35), "Write WAV for TagLib round-trip");
+        core::TagWritePayload payload;
+        payload.title = QStringLiteral("小情歌");
+        payload.artist = QStringLiteral("苏打绿");
+        payload.album = QStringLiteral("小宇宙");
+        payload.albumArtist = QStringLiteral("苏打绿");
+        payload.year = 2006;
+        payload.trackNumber = 2;
+        payload.discNumber = 1;
+        QString writeErr;
+        CHECK(core::TagWriter::writeTagsAtomic(tagWav, payload, &writeErr),
+              ("TagWriter atomic write-back succeeded: " + writeErr.toStdString()));
+
+        const auto readBack = core::MetadataReader::read(tagWav);
+        CHECK(readBack.title == QStringLiteral("小情歌") &&
+              readBack.artist == QStringLiteral("苏打绿") &&
+              readBack.album == QStringLiteral("小宇宙") &&
+              readBack.year == 2006 && readBack.trackNumber == 2,
+              "TagLib 2.0 round-trip preserved Chinese title/artist/album/year/trackNumber");
+    }
+
+    // 26. V1.0 In-Process FFmpeg 9.1 Universal Probe & Streaming Decode + Seek
+    {
+        const QString ffWav = root + QStringLiteral("/ffmpeg_probe.wav");
+        CHECK(writeTestWav(ffWav, 440.0, 0.8, 44100), "Write WAV for FFmpeg in-process test");
+        std::int64_t ffDur = 0;
+        int ffSr = 0;
+        int ffBits = 0;
+        CHECK(audio::probeAudioPropertiesUniversal(ffWav, ffDur, ffSr, ffBits), "Universal probe succeeded");
+        CHECK(ffSr == 44100 && ffDur >= 750 && ffDur <= 850, "Universal probe duration & sample rate accurate");
+
+        auto src = audio::openUniversalTrackSource(ffWav, 48000, 2, ffDur, true, 100, 600);
+        CHECK(src != nullptr, "In-process FFmpeg universal track source opened with CUE range [100ms, 600ms)");
+        std::vector<float> pcmOut(2048 * 2, 0.0f);
+        bool reachedEof = false;
+        bool isUnderrun = false;
+        std::uint32_t got = 0;
+        for (int attempt = 0; attempt < 100 && got == 0 && !reachedEof; ++attempt) {
+            got = src->readFrames(pcmOut.data(), 2048, reachedEof, isUnderrun);
+            if (got == 0) {
+                QThread::msleep(5);
+            }
+        }
+        CHECK(got > 0, "In-process FFmpeg decoded non-zero PCM frames");
+        double energy = 0.0;
+        for (std::uint32_t i = 0; i < got * 2; ++i) {
+            energy += static_cast<double>(pcmOut[i]) * pcmOut[i];
+        }
+        CHECK(energy > 0.001, "In-process FFmpeg decoded real sine wave PCM energy");
+        CHECK(src->seekToFrame(4800), "In-process FFmpeg seekToFrame succeeded");
+        std::uint32_t gotAfterSeek = 0;
+        reachedEof = false;
+        for (int attempt = 0; attempt < 100 && gotAfterSeek == 0 && !reachedEof; ++attempt) {
+            gotAfterSeek = src->readFrames(pcmOut.data(), 1024, reachedEof, isUnderrun);
+            if (gotAfterSeek == 0) {
+                QThread::msleep(5);
+            }
+        }
+        CHECK(gotAfterSeek > 0, "In-process FFmpeg decoded PCM frames after seekToFrame");
+    }
+
+    std::cout << "[PASS] All FlowAlbum V1.0 universal FFmpeg, TagLib 2.0, CUE, 4-source lyrics, CDDA, dual-output, EQ & core checks passed!" << std::endl;
     return 0;
 }

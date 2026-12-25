@@ -17,65 +17,173 @@ Item {
     signal closeRequested()
     signal openBookletRequested()
 
-    // Continuous 0..1 Hero Spatial Expansion progress (0 = tucked in PlayerBar mini cover, 1 = full listening hall)
+    // Continuous 0..1 Hero Spatial Expansion progress (OutQuint 320ms on close for instant macOS snap-back)
     property real openProgress: opened ? 1.0 : 0.0
     Behavior on openProgress {
         NumberAnimation {
-            duration: root.opened ? 480 : 350
-            easing.type: root.opened ? Easing.OutQuint : Easing.InOutCubic
+            duration: root.opened ? 460 : 320
+            easing.type: Easing.OutQuint
         }
     }
 
     readonly property bool isHeroFlightActive: hasHeroOrigin && openProgress > 0.005 && openProgress < 0.992
     readonly property real backdropReveal: Math.min(1.0, openProgress * 1.48)
-    readonly property real stageReveal: Math.max(0.0, Math.min(1.0, (openProgress - 0.36) / 0.64))
-    readonly property real chromeReveal: Math.max(0.0, Math.min(1.0, (openProgress - 0.42) / 0.58))
-
-    // Destination cover geometry in NowPlayingOverlay coordinates for seamless Shared-Element Hero flight
-    property real targetCoverX: 80
-    property real targetCoverY: 140
-    property real targetCoverSize: 320
-    property real targetCoverRadius: 10
-
-    function syncTargetCoverGeometry() {
-        var anchor = null
-        var destRadius = 10
-        var destSize = wideStage.coverSize
-        if (root.narrowMode) {
-            if (root.showLyricsColumn) {
-                anchor = narrowTopCoverAnchor
-                destSize = 44
-                destRadius = 6
-            } else {
-                anchor = narrowCenterCoverAnchor
-                destSize = narrowPureCol.miniCenterCover
-                destRadius = 10
-            }
-        } else {
-            anchor = wideCoverAnchor
-            destSize = wideStage.coverSize
-            destRadius = 10
-        }
-        if (anchor && anchor.width > 0) {
-            var pt = anchor.mapToItem(root, 0, 0)
-            targetCoverX = pt.x
-            targetCoverY = pt.y
-            targetCoverSize = destSize
-            targetCoverRadius = destRadius
-        }
-    }
+    readonly property real stageReveal: Math.max(0.0, Math.min(1.0, (openProgress - 0.34) / 0.66))
+    readonly property real chromeReveal: Math.max(0.0, Math.min(1.0, (openProgress - 0.40) / 0.60))
 
     property bool userScrolling: false
     property bool topBarVisible: true
     property bool toolsOpen: false
+    property int toolsTab: 0 // 0 = 搜索与切换歌词, 1 = 调校与偏好
     property bool draggingSeek: false
     property real dragSeekMs: 0
 
+    // Master VSync physics clock & spring settle window (zero CPU when paused & settled)
+    property real animClockSec: 0.0
+    property real _settleRemaining: 0.0
+    property bool _wordSweepShaderReady: false
+
+    // Cascade wave spring scroll state
+    property int cascadeWaveId: 0
+    property real cascadeWaveTime: -10.0
+    property int cascadeWaveDir: 1
+    property int _prevActiveLineIndex: -1
+
+    // Inertial smooth mouse-wheel scroll state
+    property bool _wheelScrollActive: false
+    property real _wheelTargetY: 0.0
+
+    signal physicsTick(real dt, real clockSec)
+
     readonly property bool narrowMode: width < 760
     readonly property bool showLyricsColumn: lyricModel.hasLyrics && !lyricModel.isInstrumental
+    readonly property bool blurPrefEnabled: appController.lyricBlurEnabled === undefined
+                                            ? true
+                                            : Boolean(appController.lyricBlurEnabled)
     readonly property string volumeIconName: (appController.isMuted || appController.volume <= 0.01)
                                              ? "volume-mute"
                                              : (appController.volume < 0.5 ? "volume-low" : "volume-high")
+
+    // =========================================================================
+    // ANALYTIC HERO COVER TARGET (zero frame-1 mapToItem jump!)
+    // =========================================================================
+    readonly property real _stageTop: 62
+    readonly property real _stageBottom: narrowMode ? 94 : 32
+    readonly property real _stageSide: narrowMode ? 20 : Math.max(36, width * 0.055)
+    readonly property real _stageW: Math.max(0, width - _stageSide * 2)
+    readonly property real _stageH: Math.max(0, height - _stageTop - _stageBottom)
+
+    readonly property real _analyticWideLeftW: Math.min(390, Math.max(280, _stageW * 0.35))
+    readonly property real _analyticPureLeftW: Math.min(420, Math.max(300, _stageW * 0.40))
+    readonly property real _analyticLeftW: showLyricsColumn ? _analyticWideLeftW : _analyticPureLeftW
+    readonly property real _analyticWideCoverSz: showLyricsColumn
+                                                 ? Math.min(_analyticWideLeftW, Math.max(230, _stageH * 0.45))
+                                                 : Math.min(_analyticPureLeftW, Math.max(260, _stageH * 0.52))
+    readonly property real _analyticMiniCenterCover: Math.max(160, Math.min(260, _stageW - 56, _stageH - 96))
+    readonly property real _analyticLeftColHeight: leftInner.implicitHeight > 0
+                                                   ? leftInner.implicitHeight
+                                                   : (_analyticWideCoverSz + (showLyricsColumn ? 234 : 278))
+
+    readonly property real targetCoverSize: narrowMode
+                                            ? (showLyricsColumn ? 44 : _analyticMiniCenterCover)
+                                            : _analyticWideCoverSz
+    readonly property real targetCoverRadius: (narrowMode && showLyricsColumn) ? 6 : 10
+    readonly property real targetCoverX: {
+        if (narrowMode) {
+            return showLyricsColumn
+                   ? 14
+                   : (_stageSide + (_stageW - _analyticMiniCenterCover) * 0.5)
+        }
+        var colX = showLyricsColumn ? 0 : Math.round((_stageW - _analyticLeftW) * 0.5)
+        return _stageSide + colX + (_analyticLeftW - _analyticWideCoverSz) * 0.5
+    }
+    readonly property real targetCoverY: {
+        if (narrowMode) {
+            return showLyricsColumn
+                   ? 9
+                   : (_stageTop + (_stageH - (_analyticMiniCenterCover + 42)) * 0.5)
+        }
+        return _stageTop + (_stageH - _analyticLeftColHeight) * 0.5
+    }
+
+    // Subtle 280ms crossfade cover component (strictly static, NEVER rotates)
+    component CrossfadeCover: Item {
+        id: cf
+        property string sourceUrl: ""
+        property real radius: 10
+        property int decodeSize: 768
+        property int fallbackIconSize: 64
+        property bool shadowEnabled: false
+        property color shadowColor: "#A0000000"
+        property real shadowBlur: 0.9
+        property real shadowVerticalOffset: 18
+
+        property string _urlA: ""
+        property string _urlB: ""
+        property bool _showingA: true
+        property bool _bootstrapped: false
+
+        onSourceUrlChanged: {
+            if (!_bootstrapped) {
+                _urlA = sourceUrl
+                _urlB = sourceUrl
+                _bootstrapped = true
+                return
+            }
+            if (_showingA) {
+                if (_urlA === sourceUrl) return
+                _urlB = sourceUrl
+                _showingA = false
+            } else {
+                if (_urlB === sourceUrl) return
+                _urlA = sourceUrl
+                _showingA = true
+            }
+        }
+        Component.onCompleted: {
+            if (!_bootstrapped) {
+                _urlA = sourceUrl
+                _urlB = sourceUrl
+                _bootstrapped = true
+            }
+        }
+
+        RoundedCoverArt {
+            anchors.fill: parent
+            sourceUrl: cf._urlA
+            radius: cf.radius
+            fallbackColor: "#2C2C2E"
+            fallbackIcon: "music-note"
+            fallbackIconSize: cf.fallbackIconSize
+            fallbackIconColor: "#58FFFFFF"
+            decodeSize: cf.decodeSize
+            shadowEnabled: cf.shadowEnabled
+            shadowColor: cf.shadowColor
+            shadowBlur: cf.shadowBlur
+            shadowVerticalOffset: cf.shadowVerticalOffset
+            opacity: cf._showingA ? 1.0 : 0.0
+            visible: opacity > 0.01
+            Behavior on opacity { NumberAnimation { duration: 280; easing.type: Easing.OutCubic } }
+        }
+
+        RoundedCoverArt {
+            anchors.fill: parent
+            sourceUrl: cf._urlB
+            radius: cf.radius
+            fallbackColor: "#2C2C2E"
+            fallbackIcon: "music-note"
+            fallbackIconSize: cf.fallbackIconSize
+            fallbackIconColor: "#58FFFFFF"
+            decodeSize: cf.decodeSize
+            shadowEnabled: cf.shadowEnabled
+            shadowColor: cf.shadowColor
+            shadowBlur: cf.shadowBlur
+            shadowVerticalOffset: cf.shadowVerticalOffset
+            opacity: cf._showingA ? 0.0 : 1.0
+            visible: opacity > 0.01
+            Behavior on opacity { NumberAnimation { duration: 280; easing.type: Easing.OutCubic } }
+        }
+    }
 
     QtObject {
         id: overlayCreamGroup
@@ -85,24 +193,59 @@ Item {
     visible: opened || openProgress > 0.005
     enabled: opened
 
-    onOpenedChanged: {
-        syncTargetCoverGeometry()
-        if (opened) {
-            userScrolling = false
-            toolsOpen = false
-            wakeTopBar()
-            appController.syncLyricClock()
-            Qt.callLater(function() {
-                syncTargetCoverGeometry()
-                scrollToActiveLine()
-            })
-        } else {
-            toolsOpen = false
+    function requestPhysicsWake(durationSec) {
+        if (durationSec > _settleRemaining) {
+            _settleRemaining = durationSec
         }
     }
 
-    onWidthChanged: if (visible) Qt.callLater(syncTargetCoverGeometry)
-    onHeightChanged: if (visible) Qt.callLater(syncTargetCoverGeometry)
+    function prefillSearchQuery() {
+        var q = (appController.playingTrackTitle + " " + appController.playingTrackArtist).trim()
+        lyricSearchInput.text = q
+    }
+
+    function currentChineseModeKey() {
+        var m = appController.lyricChineseMode
+        if (m === undefined || m === null) return "original"
+        if (typeof m === "number") {
+            if (m === 1) return "simplified"
+            if (m === 2) return "traditional"
+            return "original"
+        }
+        return String(m)
+    }
+
+    function setChineseModeKey(key) {
+        if (appController.lyricChineseMode === undefined) return
+        if (typeof appController.lyricChineseMode === "number") {
+            appController.lyricChineseMode = (key === "simplified" ? 1 : (key === "traditional" ? 2 : 0))
+        } else {
+            appController.lyricChineseMode = key
+        }
+    }
+
+    onOpenedChanged: {
+        if (opened) {
+            userScrolling = false
+            _wheelScrollActive = false
+            toolsOpen = false
+            wakeTopBar()
+            requestPhysicsWake(1.0)
+            appController.syncLyricClock()
+            Qt.callLater(scrollToActiveLine)
+        } else {
+            toolsOpen = false
+            _wheelScrollActive = false
+        }
+    }
+
+    onToolsOpenChanged: {
+        if (toolsOpen) {
+            prefillSearchQuery()
+        } else {
+            lyricSearchInput.focus = false
+        }
+    }
 
     function wakeTopBar() {
         topBarVisible = true
@@ -122,6 +265,7 @@ Item {
 
     function resumeAutoFollow() {
         resumeFollowTimer.stop()
+        _wheelScrollActive = false
         userScrolling = false
         scrollToActiveLine()
     }
@@ -151,23 +295,94 @@ Item {
     }
 
     Connections {
+        target: appController
+        function onPlaybackStateChanged() {
+            root.requestPhysicsWake(0.95)
+        }
+        function onPlaybackInfoChanged() {
+            if (root.toolsOpen) {
+                root.prefillSearchQuery()
+            }
+            root.requestPhysicsWake(0.95)
+        }
+    }
+
+    Connections {
         target: lyricModel
         function onActiveLineChanged() {
-            if (root.opened && !root.userScrolling && lyricModel.isSynced && lyricModel.activeLineIndex >= 0) {
-                lyricList.currentIndex = lyricModel.activeLineIndex
+            var nextIdx = lyricModel.activeLineIndex
+            if (root.opened && lyricModel.isSynced && nextIdx >= 0) {
+                if (!root.userScrolling) {
+                    var delta = nextIdx - root._prevActiveLineIndex
+                    if (root._prevActiveLineIndex >= 0 && delta !== 0 && Math.abs(delta) <= 4) {
+                        root.cascadeWaveDir = delta > 0 ? 1 : -1
+                        root.cascadeWaveTime = root.animClockSec
+                        root.cascadeWaveId += 1
+                    }
+                    lyricList.currentIndex = nextIdx
+                }
+                root.requestPhysicsWake(1.1)
             }
+            root._prevActiveLineIndex = nextIdx
         }
         function onDocumentChanged() {
             root.userScrolling = false
+            root._wheelScrollActive = false
+            root._prevActiveLineIndex = lyricModel.activeLineIndex
             resumeFollowTimer.stop()
+            root.requestPhysicsWake(0.8)
             Qt.callLater(root.scrollToActiveLine)
         }
     }
 
-    // VSync 60 fps word-level sweep clock (active ONLY while overlay is open & playing)
+    // Single centralized VSync 60fps physics + lyric sweep clock + inertial wheel integrator
     FrameAnimation {
-        running: root.opened && appController.isPlaying
-        onTriggered: appController.syncLyricClock()
+        id: masterPhysicsAnim
+        running: root.opened && (appController.isPlaying || root._settleRemaining > 0.0 || root._wheelScrollActive)
+        onTriggered: {
+            var dt = Math.min(Math.max(frameTime, 0.001), 0.033)
+            root.animClockSec += dt
+            if (!appController.isPlaying && root._settleRemaining > 0.0) {
+                root._settleRemaining = Math.max(0.0, root._settleRemaining - dt)
+            }
+            if (appController.isPlaying) {
+                appController.syncLyricClock()
+            }
+            if (root._wheelScrollActive && root.userScrolling) {
+                var diff = root._wheelTargetY - lyricList.contentY
+                if (Math.abs(diff) < 0.35) {
+                    lyricList.contentY = root._wheelTargetY
+                    root._wheelScrollActive = false
+                } else {
+                    var ease = 1.0 - Math.exp(-14.0 * dt)
+                    lyricList.contentY += diff * ease
+                }
+            }
+            root.physicsTick(dt, root.animClockSec)
+        }
+    }
+
+    // Lightweight 2x2 shader probe to guarantee safe graceful fallback if .qsb is unavailable
+    Rectangle {
+        id: wordSweepShaderProbe
+        width: 2
+        height: 2
+        opacity: 0.001
+        color: "#01FFFFFF"
+        visible: root.visible
+        layer.enabled: true
+        layer.samplerName: "uSource"
+        layer.effect: ShaderEffect {
+            property variant uSource
+            property real uProgress: 0.5
+            property real uGlowStrength: 0.2
+            property color uActiveColor: "#FFFFFF"
+            property color uBaseColor: "#58FFFFFF"
+            property vector2d uTexelSize: Qt.vector2d(0.02, 0.02)
+            fragmentShader: "qrc:/shaders/lyric_word_sweep.frag.qsb"
+            Component.onCompleted: root._wordSweepShaderReady = (status === ShaderEffect.Compiled)
+            onStatusChanged: root._wordSweepShaderReady = (status === ShaderEffect.Compiled)
+        }
     }
 
     FileDialog {
@@ -177,7 +392,7 @@ Item {
         onAccepted: appController.importLyricFile(selectedFile)
     }
 
-    // Calm, low-saturation Apple Music-grade Fluid Backdrop blooming outward behind the expanding cover
+    // Velvet Apple Music Fluid Backdrop (redundant black scrim removed so velvet tones shine cleanly)
     Item {
         anchors.fill: parent
         opacity: root.backdropReveal
@@ -192,12 +407,7 @@ Item {
             color3: appController.playingAmbientColor
             playing: appController.isPlaying
             active: root.visible
-            intensity: 0.92
-        }
-
-        Rectangle {
-            anchors.fill: parent
-            color: "#380D0E12"
+            intensity: 0.94
         }
     }
 
@@ -218,7 +428,6 @@ Item {
         z: 30
         opacity: root.chromeReveal
 
-        // Drag to move frameless window
         MouseArea {
             anchors.fill: parent
             onPressed: { if (root.hostWindow) root.hostWindow.startSystemMove() }
@@ -231,22 +440,19 @@ Item {
             anchors.rightMargin: 10
             spacing: 10
 
-            // 44x44 Static mini cover
+            // 44x44 Static mini cover with subtle 280ms track crossfade
             Item {
                 id: narrowTopCoverAnchor
                 Layout.preferredWidth: 44
                 Layout.preferredHeight: 44
                 opacity: (root.isHeroFlightActive && root.narrowMode && root.showLyricsColumn) ? 0.0 : 1.0
 
-                RoundedCoverArt {
+                CrossfadeCover {
                     anchors.fill: parent
                     sourceUrl: appController.playingCoverUrl
                     radius: 6
-                    fallbackColor: "#2C2C2E"
-                    fallbackIcon: "music-note"
-                    fallbackIconSize: 20
-                    fallbackIconColor: "#58FFFFFF"
                     decodeSize: 96
+                    fallbackIconSize: 20
                 }
                 Rectangle {
                     anchors.fill: parent
@@ -257,7 +463,6 @@ Item {
                 }
             }
 
-            // Centered track title + artist
             ColumnLayout {
                 Layout.fillWidth: true
                 spacing: 1
@@ -282,7 +487,6 @@ Item {
                 }
             }
 
-            // Compact CreamButton actions: Booklet / Lyric tools / Collapse / Window close
             Row {
                 Layout.alignment: Qt.AlignTop
                 Layout.topMargin: 15
@@ -336,7 +540,7 @@ Item {
     }
 
     // =========================================================================
-    // WIDE MODE LEFT COLUMN (width >= 760) & NARROW PURE-MUSIC CENTER COVER
+    // WIDE STAGE & NARROW PURE-MUSIC STAGE
     // =========================================================================
     Item {
         id: wideStage
@@ -344,36 +548,44 @@ Item {
         anchors.bottom: parent.bottom
         anchors.left: parent.left
         anchors.right: parent.right
-        anchors.topMargin: root.narrowMode ? 62 : 62
-        anchors.bottomMargin: root.narrowMode ? 94 : 32
-        anchors.leftMargin: root.narrowMode ? 20 : Math.max(36, parent.width * 0.055)
-        anchors.rightMargin: root.narrowMode ? 20 : Math.max(36, parent.width * 0.055)
+        anchors.topMargin: root._stageTop
+        anchors.bottomMargin: root._stageBottom
+        anchors.leftMargin: root._stageSide
+        anchors.rightMargin: root._stageSide
 
-        readonly property real leftColWidth: root.showLyricsColumn
-                                             ? Math.min(390, Math.max(280, width * 0.35))
-                                             : Math.min(420, Math.max(300, width * 0.40))
+        // Fixed layout geometry (decoupled from animated leftColumn transform so lyrics never jitter!)
+        readonly property real wideLeftColWidth: Math.min(390, Math.max(280, width * 0.35))
+        readonly property real pureLeftColWidth: Math.min(420, Math.max(300, width * 0.40))
+        readonly property real leftColWidth: root.showLyricsColumn ? wideLeftColWidth : pureLeftColWidth
         readonly property real coverSize: root.showLyricsColumn
-                                          ? Math.min(leftColWidth, Math.max(230, height * 0.45))
-                                          : Math.min(leftColWidth, Math.max(260, height * 0.52))
+                                          ? Math.min(wideLeftColWidth, Math.max(230, height * 0.45))
+                                          : Math.min(pureLeftColWidth, Math.max(260, height * 0.52))
+        readonly property real wideGap: Math.max(40, width * 0.055)
+        readonly property real fixedLyricsX: root.narrowMode ? 0 : (wideLeftColWidth + wideGap)
+        readonly property real fixedLyricsWidth: root.narrowMode ? width : Math.max(120, width - fixedLyricsX)
 
-        // Wide Mode Left Column (glides to horizontal center when no lyrics / instrumental)
+        // Wide Mode Left Column (glides horizontally to center via Translate — zero binding side-effects)
         Item {
             id: leftColumn
             visible: !root.narrowMode
+            x: 0
             width: wideStage.leftColWidth
             height: leftInner.implicitHeight
             anchors.verticalCenter: parent.verticalCenter
-            x: root.showLyricsColumn ? 0 : Math.round((wideStage.width - width) / 2)
 
-            Behavior on x { NumberAnimation { duration: 480; easing.type: Easing.InOutCubic } }
-            Behavior on width { NumberAnimation { duration: 480; easing.type: Easing.InOutCubic } }
+            Behavior on width { NumberAnimation { duration: 460; easing.type: Easing.InOutCubic } }
+
+            transform: Translate {
+                x: root.showLyricsColumn ? 0 : Math.round((wideStage.width - leftColumn.width) * 0.5)
+                Behavior on x { NumberAnimation { duration: 460; easing.type: Easing.InOutCubic } }
+            }
 
             ColumnLayout {
                 id: leftInner
                 width: parent.width
                 spacing: 18
 
-                // Static High-Resolution Artwork (never rotates; subtle pause scale 0.94)
+                // Static High-Resolution Artwork (280ms track crossfade, subtle pause scale 0.94, NEVER rotates)
                 Item {
                     id: wideCoverAnchor
                     Layout.alignment: Qt.AlignHCenter
@@ -381,23 +593,20 @@ Item {
                     Layout.preferredHeight: wideStage.coverSize
                     opacity: (root.isHeroFlightActive && !root.narrowMode) ? 0.0 : 1.0
 
-                    Behavior on Layout.preferredWidth { NumberAnimation { duration: 480; easing.type: Easing.InOutCubic } }
-                    Behavior on Layout.preferredHeight { NumberAnimation { duration: 480; easing.type: Easing.InOutCubic } }
+                    Behavior on Layout.preferredWidth { NumberAnimation { duration: 460; easing.type: Easing.InOutCubic } }
+                    Behavior on Layout.preferredHeight { NumberAnimation { duration: 460; easing.type: Easing.InOutCubic } }
 
                     Item {
                         anchors.fill: parent
                         scale: appController.isPlaying ? 1.0 : 0.94
                         Behavior on scale { NumberAnimation { duration: 400; easing.type: Easing.OutCubic } }
 
-                        RoundedCoverArt {
+                        CrossfadeCover {
                             anchors.fill: parent
                             sourceUrl: appController.playingCoverUrl
                             radius: 10
-                            fallbackColor: "#2C2C2E"
-                            fallbackIcon: "music-note"
-                            fallbackIconSize: 64
-                            fallbackIconColor: "#58FFFFFF"
                             decodeSize: 768
+                            fallbackIconSize: 64
                             shadowEnabled: true
                             shadowColor: "#A0000000"
                             shadowBlur: 0.9
@@ -414,7 +623,7 @@ Item {
                     }
                 }
 
-                // Track Identity + Love SVG (glides smoothly up behind expanding Hero cover)
+                // Track Identity + Love SVG
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: 12
@@ -519,6 +728,7 @@ Item {
                                 if (root.draggingSeek) {
                                     root.draggingSeek = false
                                     appController.seekMs(Math.round(root.dragSeekMs))
+                                    root.requestPhysicsWake(0.9)
                                 }
                             }
                         }
@@ -669,16 +879,16 @@ Item {
 
                     Rectangle {
                         visible: !lyricModel.isLoading
-                        height: 26; width: retryRow.implicitWidth + 16; radius: 7
-                        color: retryNoLyrMouse.containsMouse ? "#24FFFFFF" : "#14FFFFFF"
+                        height: 26; width: searchNoLyrRow.implicitWidth + 16; radius: 7
+                        color: searchNoLyrMouse.containsMouse ? "#24FFFFFF" : "#14FFFFFF"
                         Row {
-                            id: retryRow; anchors.centerIn: parent; spacing: 5
-                            SvgIcon { anchors.verticalCenter: parent.verticalCenter; name: "refresh"; size: 12; color: "#DCE0E8" }
-                            Text { anchors.verticalCenter: parent.verticalCenter; text: "重搜"; color: "#DCE0E8"; font.pixelSize: 11 }
+                            id: searchNoLyrRow; anchors.centerIn: parent; spacing: 5
+                            SvgIcon { anchors.verticalCenter: parent.verticalCenter; name: "search"; size: 12; color: "#DCE0E8" }
+                            Text { anchors.verticalCenter: parent.verticalCenter; text: "搜索歌词"; color: "#DCE0E8"; font.pixelSize: 11 }
                         }
                         MouseArea {
-                            id: retryNoLyrMouse; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                            onClicked: appController.refetchLyrics()
+                            id: searchNoLyrMouse; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                            onClicked: { root.toolsTab = 0; root.toolsOpen = true }
                         }
                     }
 
@@ -703,7 +913,7 @@ Item {
             anchors.centerIn: parent
             spacing: 16
 
-            readonly property real miniCenterCover: Math.max(160, Math.min(260, wideStage.width - 56, wideStage.height - 96))
+            readonly property real miniCenterCover: root._analyticMiniCenterCover
 
             Item {
                 id: narrowCenterCoverAnchor
@@ -717,15 +927,12 @@ Item {
                     scale: appController.isPlaying ? 1.0 : 0.94
                     Behavior on scale { NumberAnimation { duration: 400; easing.type: Easing.OutCubic } }
 
-                    RoundedCoverArt {
+                    CrossfadeCover {
                         anchors.fill: parent
                         sourceUrl: appController.playingCoverUrl
                         radius: 10
-                        fallbackColor: "#2C2C2E"
-                        fallbackIcon: "music-note"
-                        fallbackIconSize: 52
-                        fallbackIconColor: "#58FFFFFF"
                         decodeSize: 512
+                        fallbackIconSize: 52
                         shadowEnabled: true
                         shadowColor: "#90000000"
                         shadowBlur: 0.8
@@ -743,6 +950,12 @@ Item {
                 }
                 Rectangle {
                     visible: !lyricModel.isLoading
+                    height: 26; width: nSearchTxt.implicitWidth + 16; radius: 7; color: "#18FFFFFF"
+                    Text { id: nSearchTxt; anchors.centerIn: parent; text: "搜索"; color: "#E5E5EA"; font.pixelSize: 11 }
+                    MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: { root.toolsTab = 0; root.toolsOpen = true } }
+                }
+                Rectangle {
+                    visible: !lyricModel.isLoading
                     height: 26; width: nImpTxt.implicitWidth + 16; radius: 7; color: "#18FFFFFF"
                     Text { id: nImpTxt; anchors.centerIn: parent; text: "导入"; color: "#E5E5EA"; font.pixelSize: 11 }
                     MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: lyricFileDialog.open() }
@@ -750,13 +963,20 @@ Item {
             }
         }
 
-        // Flowing Lyrics Hall (Right column in wide mode; full center stage in narrow mode)
+        // =====================================================================
+        // APPLE MUSIC V2 FLOWING LYRICS HALL
+        // Directly visible ListView (ZERO visible:false FBO / MultiEffect trap!)
+        // =====================================================================
         Item {
             id: lyricsColumn
-            x: root.narrowMode ? 0 : (leftColumn.x + leftColumn.width + Math.max(40, wideStage.width * 0.055))
-            y: (1.0 - root.stageReveal) * 32
-            width: root.narrowMode ? wideStage.width : Math.max(120, wideStage.width - x)
+            x: wideStage.fixedLyricsX
+            y: 0
+            width: wideStage.fixedLyricsWidth
             height: wideStage.height
+
+            transform: Translate {
+                y: (1.0 - root.stageReveal) * 32
+            }
 
             opacity: (root.showLyricsColumn ? 1.0 : 0.0) * root.stageReveal
             visible: opacity > 0.01
@@ -765,303 +985,459 @@ Item {
             readonly property int lyricFontSize: root.narrowMode ? 22 : 29
             readonly property int transFontSize: root.narrowMode ? 14 : 16
 
-            // Soft top & bottom gradient edge fade mask
-            Item {
-                id: lyricFadeMask
+            ListView {
+                id: lyricList
                 anchors.fill: parent
-                visible: false
-                layer.enabled: true
+                visible: true
+                clip: true
+                model: lyricModel
+                spacing: root.narrowMode ? 20 : 26
+                topMargin: height * 0.36
+                bottomMargin: height * 0.48
+                cacheBuffer: 700
+                boundsBehavior: Flickable.DragOverBounds
 
-                Rectangle {
-                    anchors.fill: parent
-                    gradient: Gradient {
-                        GradientStop { position: 0.00; color: "#00000000" }
-                        GradientStop { position: 0.12; color: "#FFFFFFFF" }
-                        GradientStop { position: 0.85; color: "#FFFFFFFF" }
-                        GradientStop { position: 1.00; color: "#00000000" }
+                preferredHighlightBegin: height * 0.36
+                preferredHighlightEnd: height * 0.36
+                highlightRangeMode: (!root.userScrolling && lyricModel.isSynced)
+                                    ? ListView.StrictlyEnforceRange
+                                    : ListView.NoHighlightRange
+                highlightMoveDuration: 520
+
+                onMovementStarted: {
+                    root._wheelScrollActive = false
+                    root.engageUserScroll()
+                }
+
+                // Inertial smooth mouse-wheel scrolling (zero abrupt stepping, never fights drag)
+                WheelHandler {
+                    acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                    onWheel: function(event) {
+                        root.engageUserScroll()
+                        var minY = -lyricList.topMargin
+                        var maxY = Math.max(minY, lyricList.contentHeight - lyricList.height + lyricList.bottomMargin)
+                        var base = root._wheelScrollActive ? root._wheelTargetY : lyricList.contentY
+                        var delta = event.pixelDelta.y !== 0 ? event.pixelDelta.y : (event.angleDelta.y * 0.85)
+                        root._wheelTargetY = Math.max(minY, Math.min(maxY, base - delta))
+                        root._wheelScrollActive = true
+                        root.requestPhysicsWake(0.9)
                     }
                 }
-            }
 
-            Item {
-                id: lyricListContainer
-                anchors.fill: parent
-                visible: false
-                layer.enabled: true
+                delegate: Item {
+                    id: lineDelegate
+                    required property int index
+                    required property var startMs
+                    required property var endMs
+                    required property string text
+                    required property string translation
+                    required property string romaji
+                    required property bool isInterlude
+                    required property bool hasWords
+                    required property var words
 
-                ListView {
-                    id: lyricList
-                    anchors.fill: parent
-                    clip: true
-                    model: lyricModel
-                    spacing: root.narrowMode ? 20 : 26
-                    topMargin: height * 0.36
-                    bottomMargin: height * 0.48
-                    cacheBuffer: 600
-                    boundsBehavior: Flickable.DragOverBounds
+                    readonly property bool isActive: lyricModel.isSynced
+                                                     ? (index === lyricModel.activeLineIndex)
+                                                     : true
+                    readonly property bool isNextLine: lyricModel.isSynced && (index === lyricModel.activeLineIndex + 1)
+                    readonly property int dist: lyricModel.isSynced
+                                                ? Math.abs(index - lyricModel.activeLineIndex)
+                                                : 0
+                    // Unified line topology for nearby lines (dist <= 3) so switching lines NEVER
+                    // destroys/recreates 60 Text nodes on one frame or causes line-wrap jumps!
+                    readonly property bool useWordFlow: !isInterlude && hasWords && (!lyricModel.isSynced || dist <= 3)
 
-                    preferredHighlightBegin: height * 0.36
-                    preferredHighlightEnd: height * 0.36
-                    highlightRangeMode: (!root.userScrolling && lyricModel.isSynced)
-                                        ? ListView.StrictlyEnforceRange
-                                        : ListView.NoHighlightRange
-                    highlightMoveDuration: 520
+                    readonly property real distanceOpacity: {
+                        if (!lyricModel.isSynced) return 0.92
+                        if (isActive) return 1.0
+                        if (dist === 1) return 0.46
+                        if (dist === 2) return 0.28
+                        if (dist === 3) return 0.18
+                        return 0.12
+                    }
+                    readonly property real distanceScale: {
+                        if (!lyricModel.isSynced) return 1.0
+                        if (isActive) return 1.0
+                        if (dist === 1) return 0.945
+                        if (dist === 2) return 0.915
+                        return 0.89
+                    }
 
-                    onMovementStarted: root.engageUserScroll()
+                    // Smooth non-FBO top/bottom viewport edge fade (lyrics can NEVER vanish!)
+                    readonly property real relCenterY: (y + height * 0.5) - lyricList.contentY
+                    readonly property real edgeFade: {
+                        var vh = lyricList.height
+                        if (vh <= 1) return 1.0
+                        var topFade = Math.max(0.0, Math.min(1.0, relCenterY / (vh * 0.14)))
+                        var botFade = Math.max(0.0, Math.min(1.0, (vh - relCenterY) / (vh * 0.16)))
+                        return Math.min(topFade, botFade)
+                    }
 
-                    WheelHandler {
-                        onWheel: function(event) {
-                            root.engageUserScroll()
-                            var nextY = lyricList.contentY - event.angleDelta.y * 0.65
-                            var minY = -lyricList.topMargin
-                            var maxY = Math.max(minY, lyricList.contentHeight - lyricList.height + lyricList.bottomMargin)
-                            lyricList.contentY = Math.max(minY, Math.min(maxY, nextY))
+                    // Cascade wave spring state (28ms stagger per distance step on line advance)
+                    property real cascadeY: 0.0
+                    property real cascadeVel: 0.0
+                    property int _appliedWaveId: 0
+
+                    Connections {
+                        target: root
+                        enabled: root.opened && lineDelegate.dist <= 5
+                        function onPhysicsTick(dt, clockSec) {
+                            if (lineDelegate._appliedWaveId !== root.cascadeWaveId && root.cascadeWaveId > 0) {
+                                var delay = Math.min(5, lineDelegate.dist) * 0.028
+                                if (clockSec >= root.cascadeWaveTime + delay) {
+                                    lineDelegate._appliedWaveId = root.cascadeWaveId
+                                    var strength = (lineDelegate.dist === 0) ? 55.0 : (115.0 + Math.min(3, lineDelegate.dist) * 18.0)
+                                    lineDelegate.cascadeVel += root.cascadeWaveDir * strength
+                                }
+                            }
+                            if (Math.abs(lineDelegate.cascadeY) > 0.04 || Math.abs(lineDelegate.cascadeVel) > 0.08) {
+                                var steps = dt > 0.017 ? 2 : 1
+                                var h = dt / steps
+                                for (var i = 0; i < steps; ++i) {
+                                    var accel = -190.0 * lineDelegate.cascadeY - 18.0 * lineDelegate.cascadeVel
+                                    lineDelegate.cascadeVel += accel * h
+                                    lineDelegate.cascadeY += lineDelegate.cascadeVel * h
+                                }
+                                lineDelegate.cascadeY = Math.max(-22.0, Math.min(22.0, lineDelegate.cascadeY))
+                            } else if (lineDelegate.cascadeY !== 0.0 || lineDelegate.cascadeVel !== 0.0) {
+                                lineDelegate.cascadeY = 0.0
+                                lineDelegate.cascadeVel = 0.0
+                            }
                         }
                     }
 
-                    delegate: Item {
-                        id: lineDelegate
-                        required property int index
-                        required property var startMs
-                        required property var endMs
-                        required property string text
-                        required property string translation
-                        required property string romaji
-                        required property bool isInterlude
-                        required property bool hasWords
-                        required property var words
+                    width: lyricList.width - 8
+                    height: lineInner.implicitHeight + 12
 
-                        readonly property bool isActive: lyricModel.isSynced
-                                                         ? (index === lyricModel.activeLineIndex)
-                                                         : true
-                        readonly property bool isNextLine: lyricModel.isSynced && (index === lyricModel.activeLineIndex + 1)
-                        readonly property int dist: lyricModel.isSynced
-                                                    ? Math.abs(index - lyricModel.activeLineIndex)
-                                                    : 0
-                        readonly property real distanceOpacity: {
-                            if (!lyricModel.isSynced) return 0.90
-                            if (isActive) return 1.0
-                            if (dist === 1) return 0.44
-                            if (dist === 2) return 0.27
-                            return 0.16
-                        }
-                        readonly property real distanceScale: {
-                            if (!lyricModel.isSynced) return 1.0
-                            if (isActive) return 1.0
-                            if (dist === 1) return 0.94
-                            if (dist === 2) return 0.91
-                            return 0.88
+                    Item {
+                        id: lineVisual
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        height: lineInner.implicitHeight
+                        transformOrigin: Item.Left
+                        scale: lineDelegate.distanceScale
+
+                        // Cascade spring vertical wave via Translate (zero anchor/y conflict!)
+                        transform: Translate {
+                            y: lineDelegate.cascadeY
                         }
 
-                        width: lyricList.width - 8
-                        height: lineInner.implicitHeight + 10
+                        readonly property real baseVisualOpacity: lineHover.containsMouse && !lineDelegate.isActive
+                                                                  ? Math.min(0.82, lineDelegate.distanceOpacity + 0.32)
+                                                                  : lineDelegate.distanceOpacity
+                        property real smoothBaseOpacity: baseVisualOpacity
+                        Behavior on smoothBaseOpacity { NumberAnimation { duration: 280; easing.type: Easing.OutCubic } }
 
-                        Item {
-                            anchors.left: parent.left
-                            anchors.right: parent.right
-                            anchors.verticalCenter: parent.verticalCenter
-                            height: lineInner.implicitHeight
-                            transformOrigin: Item.Left
-                            scale: lineDelegate.distanceScale
-                            opacity: lineHover.containsMouse && !lineDelegate.isActive
-                                     ? Math.min(0.75, lineDelegate.distanceOpacity + 0.28)
-                                     : lineDelegate.distanceOpacity
+                        opacity: smoothBaseOpacity * lineDelegate.edgeFade
 
-                            Behavior on scale { NumberAnimation { duration: 340; easing.type: Easing.OutCubic } }
-                            Behavior on opacity { NumberAnimation { duration: 300; easing.type: Easing.OutCubic } }
+                        Behavior on scale { NumberAnimation { duration: 340; easing.type: Easing.OutCubic } }
 
-                            Column {
-                                id: lineInner
+                        // Per-line optical depth-of-field Gaussian blur (dist <= 4, focuses immediately on hover/scroll)
+                        readonly property real targetBlur: {
+                            if (!root.blurPrefEnabled || root.userScrolling || lineHover.containsMouse) return 0.0
+                            if (!lyricModel.isSynced || lineDelegate.isActive || lineDelegate.dist > 4) return 0.0
+                            if (lineDelegate.dist === 1) return 0.14
+                            if (lineDelegate.dist === 2) return 0.30
+                            return 0.44
+                        }
+                        property real currentBlur: targetBlur
+                        Behavior on currentBlur { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
+
+                        // Only allocates a blur layer on visible inactive nearby lines when blur > 0.005 (never visible:false!)
+                        layer.enabled: currentBlur > 0.005
+                        layer.smooth: true
+                        layer.effect: MultiEffect {
+                            blurEnabled: true
+                            blurMax: 28
+                            blur: lineVisual.currentBlur
+                        }
+
+                        Column {
+                            id: lineInner
+                            width: parent.width
+                            spacing: 5
+
+                            // Romaji above main text (active & next line)
+                            Text {
                                 width: parent.width
-                                spacing: 5
+                                visible: appController.showRomaji &&
+                                         lineDelegate.romaji !== "" &&
+                                         !lineDelegate.isInterlude &&
+                                         (lineDelegate.isActive || lineDelegate.isNextLine)
+                                text: lineDelegate.romaji
+                                color: lineDelegate.isActive ? "#D4DCE8" : "#96A0B0"
+                                font.pixelSize: root.narrowMode ? 11 : 13
+                                font.weight: Font.Medium
+                                wrapMode: Text.Wrap
+                            }
 
-                                // Romaji above main text (active & next line only)
-                                Text {
-                                    width: parent.width
-                                    visible: appController.showRomaji &&
-                                             lineDelegate.romaji !== "" &&
-                                             !lineDelegate.isInterlude &&
-                                             (lineDelegate.isActive || lineDelegate.isNextLine)
-                                    text: lineDelegate.romaji
-                                    color: lineDelegate.isActive ? "#D4DCE8" : "#96A0B0"
-                                    font.pixelSize: root.narrowMode ? 11 : 13
-                                    font.weight: Font.Medium
-                                    wrapMode: Text.Wrap
-                                }
+                            // Living Breathing Interlude Orbs (continuous sine wave + 0.85s anticipation contraction)
+                            Item {
+                                id: interludeRow
+                                visible: lineDelegate.isInterlude
+                                width: 120
+                                height: 34
 
-                                // Interlude 3 breathing luminous dots
-                                Row {
-                                    visible: lineDelegate.isInterlude
-                                    spacing: 11
-                                    height: 32
+                                readonly property real remainSec: Math.max(0.0, (lineDelegate.endMs - lyricModel.currentPositionMs) / 1000.0)
+                                readonly property real rawAntic: (lineDelegate.isActive && remainSec < 0.85)
+                                                                 ? Math.max(0.0, Math.min(1.0, (0.85 - remainSec) / 0.85))
+                                                                 : 0.0
+                                readonly property real anticipation: rawAntic * rawAntic * (3.0 - 2.0 * rawAntic)
+                                readonly property real orbStep: 22.0 * (1.0 - 0.48 * anticipation)
 
-                                    Repeater {
-                                        model: 3
+                                Repeater {
+                                    model: 3
+                                    Item {
+                                        required property int index
+                                        readonly property real wave: lineDelegate.isActive
+                                                                     ? (0.5 + 0.5 * Math.sin(root.animClockSec * 2.6 - index * 0.95))
+                                                                     : 0.22
+                                        readonly property real antic: interludeRow.anticipation
+                                        readonly property real centerOffset: (index - 1) * interludeRow.orbStep
+
+                                        x: 28 + centerOffset - width * 0.5
+                                        y: (parent.height - height) * 0.5
+                                        width: 18
+                                        height: 18
+
+                                        // Soft outer luminous halo
                                         Rectangle {
-                                            required property int index
-                                            anchors.verticalCenter: parent.verticalCenter
-                                            readonly property real progress: lineDelegate.isActive
-                                                                             ? Math.max(0, Math.min(1, lyricModel.activeLineProgress * 3.0 - index))
-                                                                             : 0.2
+                                            anchors.centerIn: parent
+                                            width: 18
+                                            height: 18
+                                            radius: 9
+                                            color: "#FFFFFF"
+                                            opacity: lineDelegate.isActive ? (0.20 * parent.wave * (1.0 - parent.antic * 0.8)) : 0.0
+                                            scale: 0.95 + 0.45 * parent.wave
+                                        }
+
+                                        // Core breathing orb
+                                        Rectangle {
+                                            anchors.centerIn: parent
                                             width: 10
                                             height: 10
                                             radius: 5
                                             color: "#FFFFFF"
-                                            opacity: lineDelegate.isActive ? (0.28 + 0.72 * progress) : 0.28
-                                            scale: lineDelegate.isActive ? (0.82 + 0.28 * progress) : 0.85
+                                            opacity: lineDelegate.isActive
+                                                     ? ((0.38 + 0.62 * parent.wave) * (1.0 - 0.55 * parent.antic))
+                                                     : 0.30
+                                            scale: lineDelegate.isActive
+                                                   ? ((0.80 + 0.32 * parent.wave) * (1.0 - 0.44 * parent.antic))
+                                                   : 0.84
                                         }
                                     }
                                 }
+                            }
 
-                                // Apple Music signature word-by-word sweep:
-                                // actively sung character smoothly enlarges, floats gently upward & blooms softly!
-                                Flow {
-                                    width: parent.width
-                                    visible: !lineDelegate.isInterlude && lineDelegate.isActive && lineDelegate.hasWords
-                                    spacing: 0
+                            // Apple Music V2 Per-Character 2nd-Order Spring Physics + GLSL Liquid Feathered Sweep
+                            Flow {
+                                width: parent.width
+                                visible: lineDelegate.useWordFlow
+                                spacing: 0
 
-                                    Repeater {
-                                        model: (lineDelegate.isActive && lineDelegate.hasWords) ? lineDelegate.words : []
+                                Repeater {
+                                    model: lineDelegate.useWordFlow ? lineDelegate.words : []
+
+                                    Item {
+                                        id: wordSlot
+                                        required property var modelData
+
+                                        readonly property real durMs: Math.max(70, modelData.endMs - modelData.startMs)
+                                        readonly property real wordProg: {
+                                            if (!lineDelegate.isActive) {
+                                                return (lyricModel.isSynced && lineDelegate.index < lyricModel.activeLineIndex) ? 1.0 : 0.0
+                                            }
+                                            var pos = lyricModel.currentPositionMs
+                                            var s = modelData.startMs
+                                            var e = modelData.endMs
+                                            if (pos <= s) return 0.0
+                                            if (pos >= e || e <= s) return 1.0
+                                            return (pos - s) / (e - s)
+                                        }
+                                        readonly property bool isSinging: lineDelegate.isActive && wordProg > 0.0 && wordProg < 1.0
+                                        readonly property bool isLongNote: durMs >= 540
+                                        readonly property bool isShortCjk: {
+                                            var t = modelData.text.trim()
+                                            return t.length > 0 && t.length <= 2 && t.charCodeAt(0) >= 0x2E80
+                                        }
+                                        readonly property real maxScaleDelta: isShortCjk ? 0.14 : 0.09
+
+                                        // Continuous target lift & glow (no Behavior — driven by 2nd-order spring!)
+                                        readonly property real targetLift: {
+                                            if (!lineDelegate.isActive || wordProg <= 0.0) return 0.0
+                                            if (wordProg >= 1.0) return 0.06
+                                            var attack = Math.min(1.0, wordProg / 0.18)
+                                            var sustain = isLongNote ? (1.0 + 0.12 * Math.sin(wordProg * Math.PI)) : 1.0
+                                            var tail = wordProg > 0.84 ? (1.0 - ((wordProg - 0.84) / 0.16) * 0.26) : 1.0
+                                            return Math.min(1.14, attack * sustain * tail)
+                                        }
+                                        readonly property real targetGlow: {
+                                            if (!lineDelegate.isActive || wordProg <= 0.0) return 0.0
+                                            if (wordProg >= 1.0) return 0.05
+                                            var attack = Math.min(1.0, wordProg / 0.16)
+                                            var basePeak = isLongNote ? 1.08 : 0.78
+                                            var tail = wordProg > 0.86 ? (1.0 - ((wordProg - 0.86) / 0.14) * 0.35) : 1.0
+                                            return Math.min(1.20, basePeak * attack * tail)
+                                        }
+
+                                        // Explicit 2nd-order damped spring state (stiffness=280, damping=20 -> organic overshoot, zero phase lag)
+                                        property real springLift: 0.0
+                                        property real springLiftVel: 0.0
+                                        property real springGlow: 0.0
+                                        property real springGlowVel: 0.0
+
+                                        readonly property bool needsSweepShader: lineDelegate.isActive &&
+                                                                                 ((wordProg > 0.001 && wordProg < 0.999) || springGlow > 0.012)
+
+                                        Connections {
+                                            target: root
+                                            enabled: root.opened && lineDelegate.dist <= 2
+                                            function onPhysicsTick(dt) {
+                                                var tl = wordSlot.targetLift
+                                                var tg = wordSlot.targetGlow
+                                                var dl = tl - wordSlot.springLift
+                                                var dg = tg - wordSlot.springGlow
+                                                if (Math.abs(dl) > 0.0006 || Math.abs(wordSlot.springLiftVel) > 0.0008 ||
+                                                    Math.abs(dg) > 0.0006 || Math.abs(wordSlot.springGlowVel) > 0.0008) {
+                                                    var steps = dt > 0.017 ? 2 : 1
+                                                    var h = dt / steps
+                                                    for (var i = 0; i < steps; ++i) {
+                                                        var al = 280.0 * (tl - wordSlot.springLift) - 20.0 * wordSlot.springLiftVel
+                                                        wordSlot.springLiftVel += al * h
+                                                        wordSlot.springLift += wordSlot.springLiftVel * h
+
+                                                        var ag = 240.0 * (tg - wordSlot.springGlow) - 22.0 * wordSlot.springGlowVel
+                                                        wordSlot.springGlowVel += ag * h
+                                                        wordSlot.springGlow += wordSlot.springGlowVel * h
+                                                    }
+                                                } else if (wordSlot.springLift !== tl || wordSlot.springGlow !== tg) {
+                                                    wordSlot.springLift = tl
+                                                    wordSlot.springLiftVel = 0.0
+                                                    wordSlot.springGlow = tg
+                                                    wordSlot.springGlowVel = 0.0
+                                                }
+                                            }
+                                        }
+
+                                        width: wordBase.implicitWidth
+                                        height: wordBase.implicitHeight + 6
+                                        z: isSinging ? 20 : (wordProg >= 1.0 ? 5 : 1)
 
                                         Item {
-                                            id: wordSlot
-                                            required property var modelData
-                                            readonly property real durMs: Math.max(80, modelData.endMs - modelData.startMs)
-                                            readonly property real wordProg: {
-                                                var pos = lyricModel.currentPositionMs
-                                                var s = modelData.startMs
-                                                var e = modelData.endMs
-                                                if (pos <= s) return 0.0
-                                                if (pos >= e || e <= s) return 1.0
-                                                return (pos - s) / (e - s)
-                                            }
-                                            readonly property bool isSinging: wordProg > 0.0 && wordProg < 1.0
-                                            readonly property bool isDone: wordProg >= 1.0
-                                            readonly property bool isLongNote: durMs >= 580
-                                            readonly property real maxScaleDelta: (modelData.text.trim().length <= 2) ? 0.14 : 0.085
-
-                                            // Elastic attack -> proud sustain -> gentle settle envelope
-                                            readonly property real targetLift: {
-                                                if (wordProg <= 0.0) return 0.0
-                                                if (wordProg >= 1.0) return 0.14
-                                                var attack = Math.sin(Math.min(1.0, wordProg / 0.26) * Math.PI * 0.5)
-                                                var tail = wordProg > 0.80 ? (1.0 - ((wordProg - 0.80) / 0.20) * 0.42) : 1.0
-                                                return attack * tail
-                                            }
-                                            property real smoothLift: targetLift
-                                            Behavior on smoothLift {
-                                                NumberAnimation { duration: 145; easing.type: Easing.OutCubic }
+                                            id: glyphMotion
+                                            anchors.left: parent.left
+                                            anchors.right: parent.right
+                                            anchors.bottom: parent.bottom
+                                            height: wordBase.implicitHeight
+                                            transformOrigin: Item.Bottom
+                                            scale: 1.0 + wordSlot.maxScaleDelta * Math.max(0.0, wordSlot.springLift)
+                                            // Translate transform avoids any anchors.bottom vs y: conflict!
+                                            transform: Translate {
+                                                y: -4.0 * Math.max(0.0, wordSlot.springLift)
                                             }
 
-                                            width: wordBase.implicitWidth
-                                            height: wordBase.implicitHeight + 6
-                                            z: isSinging ? 20 : (isDone ? 5 : 1)
-
+                                            // Padded glyph container so the 9-tap Gaussian bloom halo breathes freely without clipping
                                             Item {
-                                                id: glyphMotion
-                                                anchors.left: parent.left
-                                                anchors.right: parent.right
-                                                anchors.bottom: parent.bottom
-                                                height: wordBase.implicitHeight
-                                                transformOrigin: Item.Bottom
-                                                scale: 1.0 + wordSlot.maxScaleDelta * wordSlot.smoothLift
-                                                y: -3.8 * wordSlot.smoothLift
+                                                id: glyphLayer
+                                                x: -6
+                                                y: -6
+                                                width: parent.width + 12
+                                                height: parent.height + 12
 
-                                                // Subtle luminous vocal bloom behind actively sung syllable
+                                                layer.enabled: root._wordSweepShaderReady && wordSlot.needsSweepShader
+                                                layer.smooth: true
+                                                layer.samplerName: "uSource"
+                                                layer.effect: ShaderEffect {
+                                                    property variant uSource
+                                                    property real uProgress: wordSlot.wordProg
+                                                    property real uGlowStrength: Math.max(0.0, wordSlot.springGlow)
+                                                    property color uActiveColor: "#FFFFFF"
+                                                    property color uBaseColor: "#68FFFFFF"
+                                                    property vector2d uTexelSize: Qt.vector2d(1.0 / Math.max(1.0, glyphLayer.width),
+                                                                                              1.0 / Math.max(1.0, glyphLayer.height))
+                                                    fragmentShader: "qrc:/shaders/lyric_word_sweep.frag.qsb"
+                                                }
+
                                                 Text {
-                                                    anchors.centerIn: wordBase
+                                                    id: wordBase
+                                                    anchors.centerIn: parent
+                                                    text: wordSlot.modelData.text
+                                                    // White mask when shader active or line inactive/done; translucent #68FFFFFF when upcoming on active line
+                                                    color: (glyphLayer.layer.enabled || !lineDelegate.isActive || wordSlot.wordProg >= 0.999)
+                                                           ? "#FFFFFF"
+                                                           : "#68FFFFFF"
+                                                    font.pixelSize: lyricsColumn.lyricFontSize
+                                                    font.weight: Font.Bold
+                                                }
+                                            }
+
+                                            // Graceful fallback sweep ONLY when lyric_word_sweep.frag.qsb is unavailable
+                                            Item {
+                                                visible: !root._wordSweepShaderReady && lineDelegate.isActive &&
+                                                         wordSlot.wordProg > 0.001 && wordSlot.wordProg < 0.999
+                                                anchors.left: parent.left
+                                                anchors.top: parent.top
+                                                anchors.bottom: parent.bottom
+                                                width: wordBase.implicitWidth * wordSlot.wordProg
+                                                clip: true
+
+                                                Text {
                                                     text: wordSlot.modelData.text
                                                     color: "#FFFFFF"
                                                     font.pixelSize: lyricsColumn.lyricFontSize
                                                     font.weight: Font.Bold
-                                                    scale: wordSlot.isLongNote ? 1.07 : 1.04
-                                                    opacity: wordSlot.isSinging
-                                                             ? ((wordSlot.isLongNote ? 0.30 : 0.20) * wordSlot.smoothLift)
-                                                             : 0.0
-                                                    visible: opacity > 0.01
-                                                    Behavior on opacity { NumberAnimation { duration: 160 } }
-                                                }
-
-                                                // Upcoming translucent base glyph
-                                                Text {
-                                                    id: wordBase
-                                                    text: wordSlot.modelData.text
-                                                    color: "#52FFFFFF"
-                                                    font.pixelSize: lyricsColumn.lyricFontSize
-                                                    font.weight: Font.Bold
-                                                }
-
-                                                // Liquid left-to-right bright white fill
-                                                Item {
-                                                    anchors.left: parent.left
-                                                    anchors.top: parent.top
-                                                    anchors.bottom: parent.bottom
-                                                    width: wordBase.implicitWidth * wordSlot.wordProg
-                                                    clip: true
-
-                                                    Text {
-                                                        text: wordSlot.modelData.text
-                                                        color: "#FFFFFF"
-                                                        font.pixelSize: lyricsColumn.lyricFontSize
-                                                        font.weight: Font.Bold
-                                                    }
                                                 }
                                             }
                                         }
                                     }
                                 }
+                            }
 
-                                // Standard line text
-                                Text {
-                                    width: parent.width
-                                    visible: !lineDelegate.isInterlude && !(lineDelegate.isActive && lineDelegate.hasWords)
-                                    text: lineDelegate.text
-                                    color: "#FFFFFF"
-                                    font.pixelSize: lyricsColumn.lyricFontSize
-                                    font.weight: Font.Bold
-                                    wrapMode: Text.Wrap
-                                    lineHeight: 1.22
-                                }
+                            // Standard line text (for line-synced lyrics or far lines dist > 3)
+                            Text {
+                                width: parent.width
+                                visible: !lineDelegate.isInterlude && !lineDelegate.useWordFlow
+                                text: lineDelegate.text
+                                color: "#FFFFFF"
+                                font.pixelSize: lyricsColumn.lyricFontSize
+                                font.weight: Font.Bold
+                                wrapMode: Text.Wrap
+                                lineHeight: 1.22
+                            }
 
-                                // Translation below main text
-                                Text {
-                                    width: parent.width
-                                    visible: appController.showTranslation &&
-                                             lineDelegate.translation !== "" &&
-                                             !lineDelegate.isInterlude
-                                    text: lineDelegate.translation
-                                    color: lineDelegate.isActive ? "#D4FFFFFF" : "#A4FFFFFF"
-                                    font.pixelSize: lyricsColumn.transFontSize
-                                    font.weight: Font.Medium
-                                    wrapMode: Text.Wrap
-                                    lineHeight: 1.26
-                                }
+                            // Translation below main text
+                            Text {
+                                width: parent.width
+                                visible: appController.showTranslation &&
+                                         lineDelegate.translation !== "" &&
+                                         !lineDelegate.isInterlude
+                                text: lineDelegate.translation
+                                color: lineDelegate.isActive ? "#D4FFFFFF" : "#A4FFFFFF"
+                                font.pixelSize: lyricsColumn.transFontSize
+                                font.weight: Font.Medium
+                                wrapMode: Text.Wrap
+                                lineHeight: 1.26
                             }
                         }
+                    }
 
-                        MouseArea {
-                            id: lineHover
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            enabled: lyricModel.isSynced && !lineDelegate.isInterlude
-                            cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                            onClicked: {
-                                var target = lyricModel.seekTargetForLine(lineDelegate.index)
-                                if (target >= 0) {
-                                    appController.seekMs(target)
-                                    root.resumeAutoFollow()
-                                }
+                    MouseArea {
+                        id: lineHover
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        enabled: lyricModel.isSynced && !lineDelegate.isInterlude
+                        cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                        onClicked: {
+                            var target = lyricModel.seekTargetForLine(lineDelegate.index)
+                            if (target >= 0) {
+                                appController.seekMs(target)
+                                root.resumeAutoFollow()
+                                root.requestPhysicsWake(1.0)
                             }
                         }
                     }
                 }
-            }
-
-            MultiEffect {
-                anchors.fill: parent
-                source: lyricListContainer
-                maskEnabled: true
-                maskSource: lyricFadeMask
             }
 
             // Floating bottom-right conditional capsules
@@ -1137,7 +1513,7 @@ Item {
     }
 
     // =========================================================================
-    // NARROW MODE BOTTOM INTEGRATED TRANSPORT BAR (width < 760, 10%-margin seek bar)
+    // NARROW MODE BOTTOM INTEGRATED TRANSPORT BAR (width < 760)
     // =========================================================================
     Item {
         id: narrowFooter
@@ -1158,14 +1534,12 @@ Item {
             color: "#16FFFFFF"
         }
 
-        // Upper transport row (56px)
         Item {
             anchors.top: parent.top
             anchors.left: parent.left
             anchors.right: parent.right
             height: 56
 
-            // Left: Love & Desktop lyrics
             Row {
                 anchors.left: parent.left
                 anchors.leftMargin: 16
@@ -1203,7 +1577,6 @@ Item {
                 }
             }
 
-            // Strictly centered transport controls
             Row {
                 anchors.centerIn: parent
                 spacing: 22
@@ -1240,7 +1613,6 @@ Item {
                 }
             }
 
-            // Right: Translation / Romaji / Volume popup
             Row {
                 anchors.right: parent.right
                 anchors.rightMargin: 16
@@ -1309,7 +1681,6 @@ Item {
             }
         }
 
-        // Bottom 10%-margin full-span progress bar (identical design grammar to PlayerBar)
         Item {
             anchors.left: parent.left
             anchors.right: parent.right
@@ -1376,6 +1747,7 @@ Item {
                             if (root.draggingSeek) {
                                 root.draggingSeek = false
                                 appController.seekMs(Math.round(root.dragSeekMs))
+                                root.requestPhysicsWake(0.9)
                             }
                         }
                     }
@@ -1485,7 +1857,6 @@ Item {
                 }
             }
 
-            // Subtle divider + Frameless Window Controls
             Rectangle { width: 1; height: 16; color: "#20FFFFFF" }
 
             Row {
@@ -1520,107 +1891,614 @@ Item {
         }
     }
 
-    // Lyric Tools Popover (Offset ±100ms/±500ms, Refetch, Import Local)
+    // Click-outside dismissal backdrop when lyric drawer is open
+    MouseArea {
+        anchors.fill: parent
+        visible: root.toolsOpen
+        z: 40
+        onClicked: root.toolsOpen = false
+    }
+
+    // =========================================================================
+    // IN-APP MANUAL LYRIC SEARCH & SWITCHER + PREFERENCES DRAWER
+    // =========================================================================
     Rectangle {
         id: toolsPopover
         anchors.top: parent.top
         anchors.topMargin: root.narrowMode ? 64 : 56
         anchors.right: parent.right
         anchors.rightMargin: root.narrowMode ? 14 : 24
-        width: Math.min(280, parent.width - 28)
-        height: toolsCol.implicitHeight + 24
-        radius: 12
-        color: "#F418181C"
+        width: Math.min(360, parent.width - 28)
+        height: root.toolsTab === 0
+                ? Math.min(440, Math.max(270, root.height - 110))
+                : Math.min(360, toolsPrefsCol.implicitHeight + 76)
+        radius: 14
+        color: "#F416171C"
         border.width: 1
-        border.color: "#28FFFFFF"
-        visible: root.toolsOpen
+        border.color: "#2CFFFFFF"
+        visible: opacity > 0.01
+        opacity: root.toolsOpen ? 1.0 : 0.0
         z: 45
 
+        Behavior on opacity { NumberAnimation { duration: 170; easing.type: Easing.OutCubic } }
+        Behavior on height { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
+
+        transform: Translate {
+            y: root.toolsOpen ? 0 : -8
+            Behavior on y { NumberAnimation { duration: 190; easing.type: Easing.OutCubic } }
+        }
+
+        // Prevent clicks inside popover from reaching dismiss MouseArea
+        MouseArea { anchors.fill: parent }
+
         ColumnLayout {
-            id: toolsCol
             anchors.fill: parent
             anchors.margins: 12
             spacing: 10
 
-            RowLayout {
+            // Top 2-Tab Segmented Switcher
+            Rectangle {
                 Layout.fillWidth: true
-                Text { text: "时间轴偏移"; color: "#E5E5EA"; font.pixelSize: 12; font.weight: Font.DemiBold }
-                Item { Layout.fillWidth: true }
-                Text { text: lyricModel.sourceLabel; color: "#8E8E93"; font.pixelSize: 11 }
-            }
+                height: 32
+                radius: 9
+                color: "#14FFFFFF"
+                border.width: 1
+                border.color: "#16FFFFFF"
 
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 5
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.margins: 3
+                    spacing: 4
 
-                Repeater {
-                    model: [
-                        { label: "-0.5s", delta: -500 },
-                        { label: "-0.1s", delta: -100 },
-                        { label: "重置", delta: 0 },
-                        { label: "+0.1s", delta: 100 },
-                        { label: "+0.5s", delta: 500 }
-                    ]
+                    Repeater {
+                        model: [
+                            { title: "搜索与切换歌词", tab: 0 },
+                            { title: "调校与偏好", tab: 1 }
+                        ]
 
-                    Rectangle {
-                        required property var modelData
-                        Layout.fillWidth: true
-                        height: 28
-                        radius: 6
-                        color: offBtnMouse.containsMouse ? "#2AFFFFFF" : "#14FFFFFF"
+                        Rectangle {
+                            required property var modelData
+                            readonly property bool selected: root.toolsTab === modelData.tab
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            radius: 7
+                            color: selected ? "#2EFFFFFF" : (tabM.containsMouse ? "#14FFFFFF" : "transparent")
+                            border.width: selected ? 1 : 0
+                            border.color: "#38FFFFFF"
 
-                        Text {
-                            anchors.centerIn: parent
-                            text: modelData.delta === 0
-                                  ? (lyricModel.offsetMs === 0 ? "0.0s" : ((lyricModel.offsetMs > 0 ? "+" : "") + (lyricModel.offsetMs / 1000.0).toFixed(1) + "s"))
-                                  : modelData.label
-                            color: "#F2F2F7"
-                            font.pixelSize: 11
-                            font.features: ({ "tnum": 1 })
-                        }
+                            Text {
+                                anchors.centerIn: parent
+                                text: modelData.title
+                                color: selected ? "#FFFFFF" : "#A8A8B4"
+                                font.pixelSize: 12
+                                font.weight: selected ? Font.DemiBold : Font.Medium
+                            }
 
-                        MouseArea {
-                            id: offBtnMouse; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                if (modelData.delta === 0) appController.resetLyricOffset()
-                                else appController.adjustLyricOffset(modelData.delta)
+                            MouseArea {
+                                id: tabM
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: {
+                                    root.toolsTab = modelData.tab
+                                    if (modelData.tab === 0 && lyricSearchInput.text.trim() === "") {
+                                        root.prefillSearchQuery()
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
 
-            Rectangle { Layout.fillWidth: true; height: 1; color: "#18FFFFFF" }
-
-            RowLayout {
+            // =================================================================
+            // TAB 0: 搜索与切换歌词 (Online Search + Candidate Switcher)
+            // =================================================================
+            ColumnLayout {
                 Layout.fillWidth: true
+                Layout.fillHeight: true
+                visible: root.toolsTab === 0
                 spacing: 8
 
-                Rectangle {
-                    Layout.fillWidth: true; height: 32; radius: 7
-                    color: refetchBtnMouse.containsMouse ? "#28FFFFFF" : "#14FFFFFF"
-                    Row {
-                        anchors.centerIn: parent; spacing: 5
-                        SvgIcon { anchors.verticalCenter: parent.verticalCenter; name: "refresh"; size: 13; color: "#F2F2F7" }
-                        Text { anchors.verticalCenter: parent.verticalCenter; text: "重新搜索"; color: "#F2F2F7"; font.pixelSize: 12 }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 6
+
+                    Rectangle {
+                        Layout.fillWidth: true
+                        height: 34
+                        radius: 8
+                        color: "#18FFFFFF"
+                        border.width: 1
+                        border.color: lyricSearchInput.activeFocus ? "#58FFFFFF" : "#22FFFFFF"
+
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: 9
+                            anchors.rightMargin: 8
+                            spacing: 6
+
+                            SvgIcon {
+                                Layout.preferredWidth: 14
+                                Layout.preferredHeight: 14
+                                name: "search"
+                                size: 14
+                                color: "#9C9CA8"
+                            }
+
+                            TextField {
+                                id: lyricSearchInput
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
+                                placeholderText: "输入歌名、歌手搜索在线歌词..."
+                                placeholderTextColor: "#787886"
+                                color: "#FFFFFF"
+                                font.pixelSize: 12
+                                background: Item {}
+                                leftPadding: 0
+                                rightPadding: 0
+                                topPadding: 0
+                                bottomPadding: 0
+                                verticalAlignment: TextInput.AlignVCenter
+                                selectByMouse: true
+                                onAccepted: {
+                                    var q = text.trim()
+                                    if (q.length > 0 && appController.searchLyricsOnline) {
+                                        appController.searchLyricsOnline(q)
+                                    }
+                                }
+                            }
+                        }
                     }
-                    MouseArea {
-                        id: refetchBtnMouse; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                        onClicked: { root.toolsOpen = false; appController.refetchLyrics() }
+
+                    Rectangle {
+                        Layout.preferredWidth: 56
+                        height: 34
+                        radius: 8
+                        color: doSearchMouse.containsMouse ? "#38FFFFFF" : "#24FFFFFF"
+                        border.width: 1
+                        border.color: "#32FFFFFF"
+
+                        Text {
+                            anchors.centerIn: parent
+                            text: "搜索"
+                            color: "#FFFFFF"
+                            font.pixelSize: 12
+                            font.weight: Font.DemiBold
+                        }
+
+                        MouseArea {
+                            id: doSearchMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                var q = lyricSearchInput.text.trim()
+                                if (q.length > 0 && appController.searchLyricsOnline) {
+                                    appController.searchLyricsOnline(q)
+                                }
+                            }
+                        }
                     }
                 }
 
-                Rectangle {
-                    Layout.fillWidth: true; height: 32; radius: 7
-                    color: importLrcMouse.containsMouse ? "#28FFFFFF" : "#14FFFFFF"
-                    Row {
-                        anchors.centerIn: parent; spacing: 5
-                        SvgIcon { anchors.verticalCenter: parent.verticalCenter; name: "folder-plus"; size: 13; color: "#F2F2F7" }
-                        Text { anchors.verticalCenter: parent.verticalCenter; text: "导入本地"; color: "#F2F2F7"; font.pixelSize: 12 }
+                // Current source & search status strip
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 6
+                    Text {
+                        text: "当前来源：" + (lyricModel.sourceLabel !== "" ? lyricModel.sourceLabel : "无")
+                        color: "#9898A6"
+                        font.pixelSize: 11
+                        elide: Text.ElideRight
+                        Layout.fillWidth: true
                     }
-                    MouseArea {
-                        id: importLrcMouse; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                        onClicked: { root.toolsOpen = false; lyricFileDialog.open() }
+                    Text {
+                        visible: Boolean(lyricModel.isSearching) || lyricModel.isLoading
+                        text: "搜索中..."
+                        color: "#8CC4FF"
+                        font.pixelSize: 11
+                    }
+                }
+
+                // Candidate Results ListView
+                Item {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+
+                    readonly property var candidates: lyricModel.candidateResults ? lyricModel.candidateResults : []
+
+                    ListView {
+                        id: candidateList
+                        anchors.fill: parent
+                        clip: true
+                        spacing: 6
+                        model: parent.candidates
+                        boundsBehavior: Flickable.StopAtBounds
+
+                        delegate: Rectangle {
+                            id: candCard
+                            required property int index
+                            required property var modelData
+
+                            readonly property string providerLabel: modelData.providerLabel
+                                                                    ? String(modelData.providerLabel)
+                                                                    : (modelData.provider ? String(modelData.provider) : "在线")
+                            readonly property bool wordByWord: Boolean(modelData.isWordByWord || modelData.wordByWord)
+                            readonly property bool hasTrans: Boolean(modelData.hasTranslation)
+                            readonly property bool hasRom: Boolean(modelData.hasRomaji)
+                            readonly property string albumStr: modelData.album ? String(modelData.album) : ""
+                            readonly property string durDiff: modelData.durationDiffText ? String(modelData.durationDiffText) : ""
+
+                            width: candidateList.width
+                            height: candInner.implicitHeight + 16
+                            radius: 9
+                            color: candMouse.containsMouse ? "#24FFFFFF" : "#12FFFFFF"
+                            border.width: 1
+                            border.color: candMouse.containsMouse ? "#3CFFFFFF" : "#18FFFFFF"
+
+                            ColumnLayout {
+                                id: candInner
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.verticalCenter: parent.verticalCenter
+                                anchors.leftMargin: 10
+                                anchors.rightMargin: 10
+                                spacing: 4
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 6
+
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: (modelData.title ? String(modelData.title) : appController.playingTrackTitle) +
+                                              (modelData.artist ? (" — " + String(modelData.artist)) : "")
+                                        color: "#F5F5FA"
+                                        font.pixelSize: 12
+                                        font.weight: Font.DemiBold
+                                        elide: Text.ElideRight
+                                    }
+
+                                    Text {
+                                        visible: candCard.durDiff !== ""
+                                        text: candCard.durDiff
+                                        color: "#9AD2A5"
+                                        font.pixelSize: 10
+                                        font.features: ({ "tnum": 1 })
+                                    }
+                                }
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 5
+
+                                    // Provider badge
+                                    Rectangle {
+                                        height: 18
+                                        width: provTxt.implicitWidth + 10
+                                        radius: 4
+                                        color: "#22FFFFFF"
+                                        Text {
+                                            id: provTxt
+                                            anchors.centerIn: parent
+                                            text: candCard.providerLabel
+                                            color: "#D8DCE6"
+                                            font.pixelSize: 10
+                                            font.weight: Font.Medium
+                                        }
+                                    }
+
+                                    // Word-by-word / Line-by-line badge
+                                    Rectangle {
+                                        height: 18
+                                        width: wbwTxt.implicitWidth + 10
+                                        radius: 4
+                                        color: candCard.wordByWord ? "#365AA8FF" : "#18FFFFFF"
+                                        border.width: candCard.wordByWord ? 1 : 0
+                                        border.color: "#558CC4FF"
+                                        Text {
+                                            id: wbwTxt
+                                            anchors.centerIn: parent
+                                            text: candCard.wordByWord ? "逐字" : "逐行"
+                                            color: candCard.wordByWord ? "#B8DCFF" : "#B4B4C0"
+                                            font.pixelSize: 10
+                                            font.weight: Font.DemiBold
+                                        }
+                                    }
+
+                                    // Translation badge
+                                    Rectangle {
+                                        visible: candCard.hasTrans
+                                        height: 18
+                                        width: 18
+                                        radius: 4
+                                        color: "#28FFFFFF"
+                                        Text {
+                                            anchors.centerIn: parent
+                                            text: "译"
+                                            color: "#E8ECF4"
+                                            font.pixelSize: 10
+                                            font.weight: Font.DemiBold
+                                        }
+                                    }
+
+                                    // Romaji badge
+                                    Rectangle {
+                                        visible: candCard.hasRom
+                                        height: 18
+                                        width: 18
+                                        radius: 4
+                                        color: "#28FFFFFF"
+                                        Text {
+                                            anchors.centerIn: parent
+                                            text: "音"
+                                            color: "#E8ECF4"
+                                            font.pixelSize: 10
+                                            font.weight: Font.DemiBold
+                                        }
+                                    }
+
+                                    Text {
+                                        visible: candCard.albumStr !== ""
+                                        Layout.fillWidth: true
+                                        text: candCard.albumStr
+                                        color: "#8E8E9B"
+                                        font.pixelSize: 10
+                                        elide: Text.ElideRight
+                                    }
+                                }
+                            }
+
+                            MouseArea {
+                                id: candMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: {
+                                    if (appController.selectLyricCandidate) {
+                                        appController.selectLyricCandidate(candCard.index)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Empty hint when no candidates yet
+                    Text {
+                        anchors.centerIn: parent
+                        width: parent.width - 24
+                        visible: parent.candidates.length === 0 && !Boolean(lyricModel.isSearching)
+                        horizontalAlignment: Text.AlignHCenter
+                        wrapMode: Text.Wrap
+                        text: "输入关键词点击「搜索」获取多源在线歌词\n点击任意候选即可即时切换并自动保存"
+                        color: "#7E7E8C"
+                        font.pixelSize: 11
+                        lineHeight: 1.45
+                    }
+                }
+            }
+
+            // =================================================================
+            // TAB 1: 调校与偏好 (Offset, DOF Blur, Chinese Mode, Import/Export)
+            // =================================================================
+            ColumnLayout {
+                id: toolsPrefsCol
+                Layout.fillWidth: true
+                visible: root.toolsTab === 1
+                spacing: 11
+
+                // Time Offset section
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 6
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Text { text: "时间轴偏移"; color: "#E5E5EA"; font.pixelSize: 12; font.weight: Font.DemiBold }
+                        Item { Layout.fillWidth: true }
+                        Text { text: lyricModel.sourceLabel; color: "#8E8E98"; font.pixelSize: 11 }
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 5
+
+                        Repeater {
+                            model: [
+                                { label: "-0.5s", delta: -500 },
+                                { label: "-0.1s", delta: -100 },
+                                { label: "重置", delta: 0 },
+                                { label: "+0.1s", delta: 100 },
+                                { label: "+0.5s", delta: 500 }
+                            ]
+
+                            Rectangle {
+                                required property var modelData
+                                Layout.fillWidth: true
+                                height: 28
+                                radius: 6
+                                color: offBtnMouse.containsMouse ? "#2AFFFFFF" : "#14FFFFFF"
+
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: modelData.delta === 0
+                                          ? (lyricModel.offsetMs === 0 ? "0.0s" : ((lyricModel.offsetMs > 0 ? "+" : "") + (lyricModel.offsetMs / 1000.0).toFixed(1) + "s"))
+                                          : modelData.label
+                                    color: "#F2F2F7"
+                                    font.pixelSize: 11
+                                    font.features: ({ "tnum": 1 })
+                                }
+
+                                MouseArea {
+                                    id: offBtnMouse; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                    onClicked: {
+                                        if (modelData.delta === 0) appController.resetLyricOffset()
+                                        else appController.adjustLyricOffset(modelData.delta)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Rectangle { Layout.fillWidth: true; height: 1; color: "#18FFFFFF" }
+
+                // Depth-of-Field Blur Toggle
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 10
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 1
+                        Text { text: "景深模糊"; color: "#E5E5EA"; font.pixelSize: 12; font.weight: Font.DemiBold }
+                        Text { text: "非当前歌词行自动呈现光学虚化"; color: "#888894"; font.pixelSize: 10 }
+                    }
+
+                    Rectangle {
+                        width: 40
+                        height: 22
+                        radius: 11
+                        color: root.blurPrefEnabled ? "#5A9CF8" : "#28FFFFFF"
+                        Behavior on color { ColorAnimation { duration: 160 } }
+
+                        Rectangle {
+                            width: 18
+                            height: 18
+                            radius: 9
+                            y: 2
+                            x: root.blurPrefEnabled ? 20 : 2
+                            color: "#FFFFFF"
+                            Behavior on x { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+                        }
+
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                if (appController.lyricBlurEnabled !== undefined) {
+                                    appController.lyricBlurEnabled = !root.blurPrefEnabled
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Simplified / Traditional Chinese 3-way Pill
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 10
+
+                    Text { text: "繁简显示"; color: "#E5E5EA"; font.pixelSize: 12; font.weight: Font.DemiBold }
+                    Item { Layout.fillWidth: true }
+
+                    Rectangle {
+                        width: 168
+                        height: 28
+                        radius: 7
+                        color: "#14FFFFFF"
+                        border.width: 1
+                        border.color: "#1CFFFFFF"
+
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.margins: 2
+                            spacing: 2
+
+                            Repeater {
+                                model: [
+                                    { label: "原版", key: "original" },
+                                    { label: "简体", key: "simplified" },
+                                    { label: "繁体", key: "traditional" }
+                                ]
+
+                                Rectangle {
+                                    required property var modelData
+                                    readonly property bool activeMode: root.currentChineseModeKey() === modelData.key
+                                    Layout.fillWidth: true
+                                    Layout.fillHeight: true
+                                    radius: 5
+                                    color: activeMode ? "#30FFFFFF" : (cmMouse.containsMouse ? "#16FFFFFF" : "transparent")
+
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: modelData.label
+                                        color: activeMode ? "#FFFFFF" : "#A4A4B0"
+                                        font.pixelSize: 11
+                                        font.weight: activeMode ? Font.DemiBold : Font.Medium
+                                    }
+
+                                    MouseArea {
+                                        id: cmMouse
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: root.setChineseModeKey(modelData.key)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Rectangle { Layout.fillWidth: true; height: 1; color: "#18FFFFFF" }
+
+                // Refetch / Import / Export action row
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 6
+
+                    Rectangle {
+                        Layout.fillWidth: true; height: 32; radius: 7
+                        color: refetchBtnMouse.containsMouse ? "#28FFFFFF" : "#14FFFFFF"
+                        Row {
+                            anchors.centerIn: parent; spacing: 4
+                            SvgIcon { anchors.verticalCenter: parent.verticalCenter; name: "refresh"; size: 12; color: "#F2F2F7" }
+                            Text { anchors.verticalCenter: parent.verticalCenter; text: "重新匹配"; color: "#F2F2F7"; font.pixelSize: 11 }
+                        }
+                        MouseArea {
+                            id: refetchBtnMouse; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                            onClicked: { root.toolsOpen = false; appController.refetchLyrics() }
+                        }
+                    }
+
+                    Rectangle {
+                        Layout.fillWidth: true; height: 32; radius: 7
+                        color: importLrcMouse.containsMouse ? "#28FFFFFF" : "#14FFFFFF"
+                        Row {
+                            anchors.centerIn: parent; spacing: 4
+                            SvgIcon { anchors.verticalCenter: parent.verticalCenter; name: "folder-plus"; size: 12; color: "#F2F2F7" }
+                            Text { anchors.verticalCenter: parent.verticalCenter; text: "导入本地"; color: "#F2F2F7"; font.pixelSize: 11 }
+                        }
+                        MouseArea {
+                            id: importLrcMouse; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                            onClicked: { root.toolsOpen = false; lyricFileDialog.open() }
+                        }
+                    }
+
+                    Rectangle {
+                        Layout.fillWidth: true; height: 32; radius: 7
+                        opacity: lyricModel.hasLyrics ? 1.0 : 0.42
+                        color: (exportLrcMouse.containsMouse && lyricModel.hasLyrics) ? "#28FFFFFF" : "#14FFFFFF"
+                        Row {
+                            anchors.centerIn: parent; spacing: 4
+                            SvgIcon { anchors.verticalCenter: parent.verticalCenter; name: "lyrics"; size: 12; color: "#F2F2F7" }
+                            Text { anchors.verticalCenter: parent.verticalCenter; text: "导出到目录"; color: "#F2F2F7"; font.pixelSize: 11 }
+                        }
+                        MouseArea {
+                            id: exportLrcMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            enabled: lyricModel.hasLyrics
+                            cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                            onClicked: {
+                                if (appController.exportCurrentLyrics) {
+                                    appController.exportCurrentLyrics()
+                                }
+                                root.toolsOpen = false
+                            }
+                        }
                     }
                 }
             }
@@ -1628,7 +2506,7 @@ Item {
     }
 
     // =========================================================================
-    // SHARED-ELEMENT HERO COVER FLYER (PlayerBar 40x40 mini cover <-> Fullscreen Artwork)
+    // SHARED-ELEMENT HERO COVER FLYER (Analytic target, zero frame-1 jump)
     // =========================================================================
     Item {
         id: heroCoverFlyer
@@ -1636,7 +2514,6 @@ Item {
         visible: root.isHeroFlightActive
         readonly property real t: root.openProgress
         readonly property real liftArc: Math.sin(t * Math.PI)
-        // Curved upward arc: gently arcs upward as the cover grows from bottom-left dock into listening hall
         readonly property real curSize: root.heroOriginSize + (root.targetCoverSize - root.heroOriginSize) * t
         readonly property real curRadius: 6.0 + (root.targetCoverRadius - 6.0) * t
         x: root.heroOriginX + (root.targetCoverX - root.heroOriginX) * t

@@ -1,5 +1,6 @@
 #include "MetadataReader.h"
 
+#include "Types.h"
 #include "audio/UniversalTrackSource.h"
 
 #include <QCoreApplication>
@@ -20,6 +21,62 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
+#ifdef FLOWALBUM_HAS_TAGLIB
+#include <aifffile.h>
+#include <aiffproperties.h>
+#include <apefile.h>
+#include <apeitem.h>
+#include <apeproperties.h>
+#include <apetag.h>
+#include <asfattribute.h>
+#include <asffile.h>
+#include <asfproperties.h>
+#include <asftag.h>
+#include <audioproperties.h>
+#include <dsffile.h>
+#include <dsfproperties.h>
+#include <fileref.h>
+#include <flacfile.h>
+#include <flacproperties.h>
+#include <id3v2tag.h>
+#include <mp4file.h>
+#include <mp4item.h>
+#include <mp4properties.h>
+#include <mp4tag.h>
+#include <mpegfile.h>
+#include <mpegproperties.h>
+#include <opusfile.h>
+#include <opusproperties.h>
+#include <synchronizedlyricsframe.h>
+#include <tag.h>
+#include <tbytevector.h>
+#include <textidentificationframe.h>
+#include <tpropertymap.h>
+#include <trueaudiofile.h>
+#include <trueaudioproperties.h>
+#include <tstring.h>
+#include <tstringlist.h>
+#include <tvariant.h>
+#include <unsynchronizedlyricsframe.h>
+#include <vorbisfile.h>
+#include <vorbisproperties.h>
+#include <wavfile.h>
+#include <wavpackfile.h>
+#include <wavpackproperties.h>
+#include <wavproperties.h>
+#include <xiphcomment.h>
+#endif
 
 namespace core {
 namespace {
@@ -246,6 +303,72 @@ void parseWav(QFile& file, ParsedTrackMetadata& meta) {
     }
 }
 
+QString decodeLegacyLatin1OrGbk(const QByteArray& raw) {
+    QByteArray payload = raw;
+    while (!payload.isEmpty() && payload.endsWith('\0')) {
+        payload.chop(1);
+    }
+    if (payload.isEmpty()) {
+        return {};
+    }
+
+    bool hasHighByte = false;
+    for (const char ch : payload) {
+        if (static_cast<unsigned char>(ch) >= 0x80u) {
+            hasHighByte = true;
+            break;
+        }
+    }
+    if (!hasHighByte) {
+        return QString::fromLatin1(payload);
+    }
+
+    // First check if a tagger wrote valid UTF-8 while setting ID3 encoding byte = 0
+    {
+        QStringDecoder utf8Decoder(QStringDecoder::Utf8);
+        const QString decoded = utf8Decoder.decode(payload);
+        if (!utf8Decoder.hasError() && !decoded.contains(QChar(0xFFFD))) {
+            return decoded;
+        }
+    }
+
+#ifdef _WIN32
+    auto tryCodePage = [&payload](UINT cp, DWORD flags, QString& out) -> bool {
+        const int needed = MultiByteToWideChar(cp, flags, payload.constData(), static_cast<int>(payload.size()), nullptr, 0);
+        if (needed <= 0) return false;
+        std::wstring wide(static_cast<size_t>(needed), L'\0');
+        if (MultiByteToWideChar(cp, flags, payload.constData(), static_cast<int>(payload.size()), wide.data(), needed) <= 0) {
+            return false;
+        }
+        out = QString::fromStdWString(wide);
+        return true;
+    };
+
+    QString decoded;
+    // Try strict GB18030 (54936) then strict GBK (936); genuine Western Latin1 accented single bytes
+    // fail MB_ERR_INVALID_CHARS and safely fall back to ISO-8859-1 below.
+    if (tryCodePage(54936, MB_ERR_INVALID_CHARS, decoded) ||
+        tryCodePage(936, MB_ERR_INVALID_CHARS, decoded)) {
+        return decoded;
+    }
+    // If local system ANSI code page is non-Latin1 (e.g. Shift-JIS / Big5 / EUC-KR), try strict CP_ACP
+    const UINT acp = GetACP();
+    if (acp != 1252 && tryCodePage(acp, MB_ERR_INVALID_CHARS, decoded)) {
+        return decoded;
+    }
+#else
+    {
+        QStringDecoder sysDecoder(QStringDecoder::System);
+        const QString decoded = sysDecoder.decode(payload);
+        if (!sysDecoder.hasError() && !decoded.contains(QChar(0xFFFD))) {
+            return decoded;
+        }
+    }
+#endif
+
+    return QString::fromLatin1(payload);
+}
+
 QString decodeId3Text(const QByteArray& frameData) {
     if (frameData.isEmpty()) {
         return {};
@@ -254,8 +377,7 @@ QString decodeId3Text(const QByteArray& frameData) {
     QByteArray payload = frameData.mid(1);
 
     if (encoding == 0) {
-        while (!payload.isEmpty() && payload.endsWith('\0')) payload.chop(1);
-        return QString::fromLatin1(payload).trimmed();
+        return decodeLegacyLatin1OrGbk(payload).trimmed();
     }
     if (encoding == 3) {
         while (!payload.isEmpty() && payload.endsWith('\0')) payload.chop(1);
@@ -904,6 +1026,330 @@ void probeWithFfprobe(const QString& filePath, ParsedTrackMetadata& meta) {
     }
 }
 
+#ifdef FLOWALBUM_HAS_TAGLIB
+
+TagLib::FileName toTagLibFileName(const QString& path) {
+#ifdef _WIN32
+    return TagLib::FileName(QDir::toNativeSeparators(path).toStdWString().c_str());
+#else
+    return QFile::encodeName(path).constData();
+#endif
+}
+
+QString fromTagLibString(const TagLib::String& s, bool allowLegacyGbkHeuristic) {
+    if (s.isEmpty()) {
+        return {};
+    }
+    if (allowLegacyGbkHeuristic && s.isLatin1()) {
+        const std::string raw = s.to8Bit(false);
+        return decodeLegacyLatin1OrGbk(QByteArray(raw.data(), static_cast<qsizetype>(raw.size())));
+    }
+    const std::string utf8 = s.to8Bit(true);
+    return QString::fromUtf8(utf8.data(), static_cast<qsizetype>(utf8.size()));
+}
+
+QString firstPropertyValue(const TagLib::PropertyMap& props, const char* key, bool allowGbk) {
+    const auto it = props.find(TagLib::String(key));
+    if (it != props.end() && !it->second.isEmpty()) {
+        return fromTagLibString(it->second.front(), allowGbk).trimmed();
+    }
+    return {};
+}
+
+bool readWithTagLib(const QString& actualPath, ParsedTrackMetadata& meta) {
+    TagLib::FileRef ref(toTagLibFileName(actualPath), true, TagLib::AudioProperties::Average);
+    if (ref.isNull() || !ref.file() || !ref.file()->isValid()) {
+        return false;
+    }
+
+    TagLib::File* file = ref.file();
+    const bool isId3Container =
+        (dynamic_cast<TagLib::MPEG::File*>(file) != nullptr) ||
+        (dynamic_cast<TagLib::RIFF::AIFF::File*>(file) != nullptr) ||
+        (dynamic_cast<TagLib::RIFF::WAV::File*>(file) != nullptr) ||
+        (dynamic_cast<TagLib::DSF::File*>(file) != nullptr);
+
+    if (const TagLib::Tag* tag = ref.tag()) {
+        meta.title = fromTagLibString(tag->title(), isId3Container).trimmed();
+        meta.artist = fromTagLibString(tag->artist(), isId3Container).trimmed();
+        meta.album = fromTagLibString(tag->album(), isId3Container).trimmed();
+        if (tag->year() > 0) {
+            meta.year = static_cast<int>(tag->year());
+        }
+        if (tag->track() > 0) {
+            meta.trackNumber = static_cast<int>(tag->track());
+        }
+    }
+
+    const TagLib::PropertyMap props = file->properties();
+    if (meta.title.isEmpty()) meta.title = firstPropertyValue(props, "TITLE", isId3Container);
+    if (meta.artist.isEmpty()) meta.artist = firstPropertyValue(props, "ARTIST", isId3Container);
+    if (meta.album.isEmpty()) meta.album = firstPropertyValue(props, "ALBUM", isId3Container);
+
+    meta.albumArtist = firstPropertyValue(props, "ALBUMARTIST", isId3Container);
+    if (meta.albumArtist.isEmpty()) {
+        meta.albumArtist = firstPropertyValue(props, "ALBUM ARTIST", isId3Container);
+    }
+
+    if (meta.year <= 0) {
+        int y = parseYearFromText(firstPropertyValue(props, "DATE", isId3Container));
+        if (y <= 0) y = parseYearFromText(firstPropertyValue(props, "ORIGINALDATE", isId3Container));
+        if (y <= 0) y = parseYearFromText(firstPropertyValue(props, "YEAR", isId3Container));
+        if (y > 0) meta.year = y;
+    }
+    if (meta.trackNumber <= 0) {
+        const int tn = parseLeadingInt(firstPropertyValue(props, "TRACKNUMBER", isId3Container));
+        if (tn > 0) meta.trackNumber = tn;
+    }
+    {
+        int dn = parseLeadingInt(firstPropertyValue(props, "DISCNUMBER", isId3Container));
+        if (dn <= 0) dn = parseLeadingInt(firstPropertyValue(props, "DISC", isId3Container));
+        if (dn > 0) meta.discNumber = dn;
+    }
+
+    if (const TagLib::AudioProperties* ap = ref.audioProperties()) {
+        if (ap->lengthInMilliseconds() > 0) {
+            meta.durationMs = static_cast<std::int64_t>(ap->lengthInMilliseconds());
+        }
+        if (ap->sampleRate() > 0) {
+            meta.sampleRate = ap->sampleRate();
+        }
+
+        if (const auto* flacProps = dynamic_cast<const TagLib::FLAC::Properties*>(ap)) {
+            meta.codec = QStringLiteral("FLAC");
+            if (flacProps->bitsPerSample() > 0) meta.bitDepth = flacProps->bitsPerSample();
+        } else if (const auto* mp4Props = dynamic_cast<const TagLib::MP4::Properties*>(ap)) {
+            if (mp4Props->codec() == TagLib::MP4::Properties::ALAC) {
+                meta.codec = QStringLiteral("ALAC");
+            } else if (mp4Props->codec() == TagLib::MP4::Properties::AAC) {
+                meta.codec = QStringLiteral("AAC");
+            }
+            if (mp4Props->bitsPerSample() > 0) meta.bitDepth = mp4Props->bitsPerSample();
+        } else if (const auto* wavProps = dynamic_cast<const TagLib::RIFF::WAV::Properties*>(ap)) {
+            meta.codec = QStringLiteral("WAV");
+            if (wavProps->bitsPerSample() > 0) meta.bitDepth = wavProps->bitsPerSample();
+        } else if (const auto* aiffProps = dynamic_cast<const TagLib::RIFF::AIFF::Properties*>(ap)) {
+            meta.codec = QStringLiteral("AIFF");
+            if (aiffProps->bitsPerSample() > 0) meta.bitDepth = aiffProps->bitsPerSample();
+        } else if (const auto* apeProps = dynamic_cast<const TagLib::APE::Properties*>(ap)) {
+            meta.codec = QStringLiteral("APE");
+            if (apeProps->bitsPerSample() > 0) meta.bitDepth = apeProps->bitsPerSample();
+        } else if (const auto* wvProps = dynamic_cast<const TagLib::WavPack::Properties*>(ap)) {
+            meta.codec = QStringLiteral("WV");
+            if (wvProps->bitsPerSample() > 0) meta.bitDepth = wvProps->bitsPerSample();
+        } else if (const auto* dsfProps = dynamic_cast<const TagLib::DSF::Properties*>(ap)) {
+            meta.codec = QStringLiteral("DSD");
+            meta.bitDepth = dsfProps->bitsPerSample() > 0 ? dsfProps->bitsPerSample() : 1;
+        } else if (const auto* asfProps = dynamic_cast<const TagLib::ASF::Properties*>(ap)) {
+            meta.codec = QStringLiteral("WMA");
+            if (asfProps->bitsPerSample() > 0) meta.bitDepth = asfProps->bitsPerSample();
+        } else if (const auto* ttaProps = dynamic_cast<const TagLib::TrueAudio::Properties*>(ap)) {
+            meta.codec = QStringLiteral("TTA");
+            if (ttaProps->bitsPerSample() > 0) meta.bitDepth = ttaProps->bitsPerSample();
+        } else if (dynamic_cast<const TagLib::Ogg::Opus::Properties*>(ap) != nullptr) {
+            meta.codec = QStringLiteral("OPUS");
+            meta.bitDepth = 16;
+        } else if (dynamic_cast<const TagLib::Vorbis::Properties*>(ap) != nullptr) {
+            meta.codec = QStringLiteral("OGG");
+            meta.bitDepth = 16;
+        } else if (dynamic_cast<const TagLib::MPEG::Properties*>(ap) != nullptr) {
+            meta.codec = QStringLiteral("MP3");
+            meta.bitDepth = 16;
+        }
+    }
+
+    // Embedded cover art via TagLib 2.0 unified complexProperties("PICTURE")
+    const TagLib::List<TagLib::VariantMap> pictures = file->complexProperties("PICTURE");
+    if (!pictures.isEmpty()) {
+        const TagLib::VariantMap* chosen = nullptr;
+        for (const auto& pic : pictures) {
+            const auto dataVar = pic.value("data");
+            const auto bytes = dataVar.value<TagLib::ByteVector>();
+            if (bytes.isEmpty()) continue;
+            if (!chosen) chosen = &pic;
+            const QString pType = fromTagLibString(pic.value("pictureType").value<TagLib::String>(), false);
+            if (pType.compare(QStringLiteral("Front Cover"), Qt::CaseInsensitive) == 0) {
+                chosen = &pic;
+                break;
+            }
+        }
+        if (chosen) {
+            const TagLib::ByteVector bv = chosen->value("data").value<TagLib::ByteVector>();
+            if (!bv.isEmpty()) {
+                meta.embeddedCoverData = QByteArray(bv.data(), static_cast<qsizetype>(bv.size()));
+                meta.embeddedCoverMime = fromTagLibString(chosen->value("mimeType").value<TagLib::String>(), false).trimmed();
+                if (meta.embeddedCoverMime.isEmpty()) {
+                    meta.embeddedCoverMime = QStringLiteral("image/jpeg");
+                }
+            }
+        }
+    }
+
+    return true;
+}
+
+QString formatSyltFrameAsLrc(const TagLib::ID3v2::SynchronizedLyricsFrame* sylt) {
+    if (!sylt) return {};
+    if (sylt->timestampFormat() != TagLib::ID3v2::SynchronizedLyricsFrame::AbsoluteMilliseconds) {
+        return {};
+    }
+    const auto entries = sylt->synchedText();
+    if (entries.isEmpty()) return {};
+
+    QStringList lines;
+    lines.reserve(static_cast<int>(entries.size()));
+    for (const auto& item : entries) {
+        const unsigned int ms = item.time;
+        const unsigned int mins = ms / 60000u;
+        const unsigned int secs = (ms % 60000u) / 1000u;
+        const unsigned int cs = (ms % 1000u) / 10u;
+        const QString txt = fromTagLibString(item.text, true).trimmed();
+        lines.append(QStringLiteral("[%1:%2.%3]%4")
+                         .arg(mins, 2, 10, QLatin1Char('0'))
+                         .arg(secs, 2, 10, QLatin1Char('0'))
+                         .arg(cs, 2, 10, QLatin1Char('0'))
+                         .arg(txt));
+    }
+    return lines.join(QLatin1Char('\n'));
+}
+
+QString readId3v2LyricsTagLib(TagLib::ID3v2::Tag* id3) {
+    if (!id3) return {};
+
+    // 1. Prefer SYLT (synchronized lyrics)
+    const auto& syltFrames = id3->frameList("SYLT");
+    for (TagLib::ID3v2::Frame* f : syltFrames) {
+        if (const auto* sylt = dynamic_cast<const TagLib::ID3v2::SynchronizedLyricsFrame*>(f)) {
+            const QString lrc = formatSyltFrameAsLrc(sylt);
+            if (!lrc.trimmed().isEmpty()) {
+                return lrc;
+            }
+        }
+    }
+
+    // 2. USLT (unsynchronized lyrics, often holds LRC text too)
+    const auto& usltFrames = id3->frameList("USLT");
+    for (TagLib::ID3v2::Frame* f : usltFrames) {
+        if (const auto* uslt = dynamic_cast<const TagLib::ID3v2::UnsynchronizedLyricsFrame*>(f)) {
+            const QString text = fromTagLibString(uslt->text(), true);
+            if (!text.trimmed().isEmpty()) {
+                return text;
+            }
+        }
+    }
+
+    // 3. TXXX custom lyrics frames
+    const auto& txxxFrames = id3->frameList("TXXX");
+    for (TagLib::ID3v2::Frame* f : txxxFrames) {
+        if (const auto* txxx = dynamic_cast<const TagLib::ID3v2::UserTextIdentificationFrame*>(f)) {
+            const QString desc = fromTagLibString(txxx->description(), true).trimmed().toUpper();
+            if (desc == QStringLiteral("SYNCEDLYRICS") ||
+                desc == QStringLiteral("LYRICS") ||
+                desc == QStringLiteral("UNSYNCEDLYRICS")) {
+                const auto fields = txxx->fieldList();
+                if (fields.size() >= 2) {
+                    const QString val = fromTagLibString(fields[1], true);
+                    if (!val.trimmed().isEmpty()) {
+                        return val;
+                    }
+                }
+            }
+        }
+    }
+    return {};
+}
+
+QString readXiphLyricsTagLib(TagLib::Ogg::XiphComment* xiph) {
+    if (!xiph) return {};
+    const auto& map = xiph->fieldListMap();
+    const char* keys[] = {"SYNCEDLYRICS", "LYRICS", "UNSYNCEDLYRICS"};
+    for (const char* key : keys) {
+        const auto it = map.find(TagLib::String(key));
+        if (it != map.end() && !it->second.isEmpty()) {
+            const QString val = fromTagLibString(it->second.front(), false);
+            if (!val.trimmed().isEmpty()) {
+                return val;
+            }
+        }
+    }
+    return {};
+}
+
+QString readApeLyricsTagLib(TagLib::APE::Tag* ape) {
+    if (!ape) return {};
+    const auto& map = ape->itemListMap();
+    const char* keys[] = {"SYNCEDLYRICS", "LYRICS", "UNSYNCEDLYRICS"};
+    for (const char* key : keys) {
+        const auto it = map.find(TagLib::String(key));
+        if (it != map.end() && !it->second.isEmpty()) {
+            const QString val = fromTagLibString(it->second.toString(), false);
+            if (!val.trimmed().isEmpty()) {
+                return val;
+            }
+        }
+    }
+    return {};
+}
+
+QString readEmbeddedLyricsWithTagLib(const QString& actualPath) {
+    TagLib::FileRef ref(toTagLibFileName(actualPath), false);
+    if (ref.isNull() || !ref.file() || !ref.file()->isValid()) {
+        return {};
+    }
+    TagLib::File* file = ref.file();
+
+    if (auto* flac = dynamic_cast<TagLib::FLAC::File*>(file)) {
+        if (QString s = readXiphLyricsTagLib(flac->xiphComment(false)); !s.isEmpty()) return s;
+        if (QString s = readId3v2LyricsTagLib(flac->ID3v2Tag(false)); !s.isEmpty()) return s;
+    } else if (auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(file)) {
+        if (QString s = readId3v2LyricsTagLib(mpeg->ID3v2Tag(false)); !s.isEmpty()) return s;
+        if (QString s = readApeLyricsTagLib(mpeg->APETag(false)); !s.isEmpty()) return s;
+    } else if (auto* mp4 = dynamic_cast<TagLib::MP4::File*>(file)) {
+        if (TagLib::MP4::Tag* tag = mp4->tag(); tag && tag->contains("\251lyr")) {
+            const auto sl = tag->item("\251lyr").toStringList();
+            if (!sl.isEmpty()) {
+                const QString val = fromTagLibString(sl.front(), false);
+                if (!val.trimmed().isEmpty()) return val;
+            }
+        }
+    } else if (auto* vorbis = dynamic_cast<TagLib::Ogg::Vorbis::File*>(file)) {
+        if (QString s = readXiphLyricsTagLib(vorbis->tag()); !s.isEmpty()) return s;
+    } else if (auto* opus = dynamic_cast<TagLib::Ogg::Opus::File*>(file)) {
+        if (QString s = readXiphLyricsTagLib(opus->tag()); !s.isEmpty()) return s;
+    } else if (auto* ape = dynamic_cast<TagLib::APE::File*>(file)) {
+        if (QString s = readApeLyricsTagLib(ape->APETag(false)); !s.isEmpty()) return s;
+    } else if (auto* wv = dynamic_cast<TagLib::WavPack::File*>(file)) {
+        if (QString s = readApeLyricsTagLib(wv->APETag(false)); !s.isEmpty()) return s;
+    } else if (auto* aiff = dynamic_cast<TagLib::RIFF::AIFF::File*>(file)) {
+        if (QString s = readId3v2LyricsTagLib(aiff->tag()); !s.isEmpty()) return s;
+    } else if (auto* wav = dynamic_cast<TagLib::RIFF::WAV::File*>(file)) {
+        if (QString s = readId3v2LyricsTagLib(wav->ID3v2Tag()); !s.isEmpty()) return s;
+    } else if (auto* dsf = dynamic_cast<TagLib::DSF::File*>(file)) {
+        if (QString s = readId3v2LyricsTagLib(dsf->tag()); !s.isEmpty()) return s;
+    } else if (auto* asf = dynamic_cast<TagLib::ASF::File*>(file)) {
+        if (TagLib::ASF::Tag* asfTag = asf->tag()) {
+            const auto attrs = asfTag->attribute("WM/Lyrics");
+            if (!attrs.isEmpty()) {
+                const QString val = fromTagLibString(attrs.front().toString(), false);
+                if (!val.trimmed().isEmpty()) return val;
+            }
+        }
+    }
+
+    // Generic PropertyMap fallback across all TagLib formats
+    const TagLib::PropertyMap props = file->properties();
+    const char* keys[] = {"SYNCEDLYRICS", "LYRICS", "UNSYNCEDLYRICS"};
+    for (const char* key : keys) {
+        const QString val = firstPropertyValue(props, key, false);
+        if (!val.trimmed().isEmpty()) {
+            return val;
+        }
+    }
+    return {};
+}
+
+#endif // FLOWALBUM_HAS_TAGLIB
+
 } // namespace
 
 bool MetadataReader::isSupportedAudioFile(const QString& filePath) {
@@ -920,69 +1366,79 @@ bool MetadataReader::isSupportedAudioFile(const QString& filePath) {
         QStringLiteral("caf"),  QStringLiteral("amr"),  QStringLiteral("w64"),
         QStringLiteral("spx"),  QStringLiteral("ofr")
     };
-    const QString ext = QFileInfo(filePath).suffix().toLower();
+    const QString actualPath = core::realAudioFilePath(filePath);
+    const QString ext = QFileInfo(actualPath).suffix().toLower();
     return kSupportedExts.contains(ext);
 }
 
 ParsedTrackMetadata MetadataReader::read(const QString& filePath) {
     ParsedTrackMetadata meta;
-    const QString ext = QFileInfo(filePath).suffix().toLower();
+    const QString actualPath = core::realAudioFilePath(filePath);
+    const QString ext = QFileInfo(actualPath).suffix().toLower();
     meta.codec = ext.toUpper();
 
-    QFile file(filePath);
-    if (file.open(QIODevice::ReadOnly)) {
-        if (ext == QStringLiteral("flac")) {
-            parseFlac(file, meta);
-        } else if (ext == QStringLiteral("wav") || ext == QStringLiteral("w64")) {
-            parseWav(file, meta);
-        } else if (ext == QStringLiteral("mp3")) {
-            parseId3v2(file, meta);
-            meta.bitDepth = 16;
-        } else if (ext == QStringLiteral("m4a") || ext == QStringLiteral("mp4") ||
-                   ext == QStringLiteral("m4b") || ext == QStringLiteral("m4r") ||
-                   ext == QStringLiteral("alac")) {
-            parseMp4(file, meta);
-        } else if (ext == QStringLiteral("ogg") || ext == QStringLiteral("oga") ||
-                   ext == QStringLiteral("opus") || ext == QStringLiteral("spx")) {
-            parseOgg(file, meta);
-        } else if (ext == QStringLiteral("aiff") || ext == QStringLiteral("aif") || ext == QStringLiteral("aifc")) {
-            parseAiff(file, meta);
-        } else if (ext == QStringLiteral("dsf")) {
-            parseDsf(file, meta);
-        } else if (ext == QStringLiteral("ape") || ext == QStringLiteral("wv") ||
-                   ext == QStringLiteral("mpc") || ext == QStringLiteral("tta") ||
-                   ext == QStringLiteral("tak") || ext == QStringLiteral("ofr")) {
-            parseApeV2Footer(file, meta);
-            if (meta.title.isEmpty()) {
-                file.seek(0);
+    bool tagLibParsed = false;
+#ifdef FLOWALBUM_HAS_TAGLIB
+    tagLibParsed = readWithTagLib(actualPath, meta);
+#endif
+
+    // Native parsers serve as fallback when TagLib is disabled or cannot parse exotic containers
+    if (!tagLibParsed || (meta.durationMs <= 0 && meta.sampleRate <= 0)) {
+        QFile file(actualPath);
+        if (file.open(QIODevice::ReadOnly)) {
+            if (ext == QStringLiteral("flac")) {
+                parseFlac(file, meta);
+            } else if (ext == QStringLiteral("wav") || ext == QStringLiteral("w64")) {
+                parseWav(file, meta);
+            } else if (ext == QStringLiteral("mp3")) {
                 parseId3v2(file, meta);
+                if (meta.bitDepth <= 0) meta.bitDepth = 16;
+            } else if (ext == QStringLiteral("m4a") || ext == QStringLiteral("mp4") ||
+                       ext == QStringLiteral("m4b") || ext == QStringLiteral("m4r") ||
+                       ext == QStringLiteral("alac")) {
+                parseMp4(file, meta);
+            } else if (ext == QStringLiteral("ogg") || ext == QStringLiteral("oga") ||
+                       ext == QStringLiteral("opus") || ext == QStringLiteral("spx")) {
+                parseOgg(file, meta);
+            } else if (ext == QStringLiteral("aiff") || ext == QStringLiteral("aif") || ext == QStringLiteral("aifc")) {
+                parseAiff(file, meta);
+            } else if (ext == QStringLiteral("dsf")) {
+                parseDsf(file, meta);
+            } else if (ext == QStringLiteral("ape") || ext == QStringLiteral("wv") ||
+                       ext == QStringLiteral("mpc") || ext == QStringLiteral("tta") ||
+                       ext == QStringLiteral("tak") || ext == QStringLiteral("ofr")) {
+                parseApeV2Footer(file, meta);
+                if (meta.title.isEmpty()) {
+                    file.seek(0);
+                    parseId3v2(file, meta);
+                }
+            } else if (ext == QStringLiteral("aac")) {
+                parseId3v2(file, meta);
+                if (meta.bitDepth <= 0) meta.bitDepth = 16;
             }
-        } else if (ext == QStringLiteral("aac")) {
-            parseId3v2(file, meta);
-            meta.bitDepth = 16;
+            file.close();
         }
-        file.close();
     }
 
     if (meta.durationMs <= 0 || meta.sampleRate <= 0) {
         if (ext == QStringLiteral("flac") || ext == QStringLiteral("wav") || ext == QStringLiteral("mp3")) {
-            probeWithMiniAudio(filePath, meta);
+            probeWithMiniAudio(actualPath, meta);
         }
     }
 
     // Native Windows Media Foundation probe (zero external tools — handles WMA, M4A, AAC, MP4, OGG...)
     if (meta.durationMs <= 0 || meta.sampleRate <= 0) {
-        audio::probeAudioPropertiesMediaFoundation(filePath, meta.durationMs, meta.sampleRate, meta.bitDepth);
+        audio::probeAudioPropertiesMediaFoundation(actualPath, meta.durationMs, meta.sampleRate, meta.bitDepth);
     }
 
     // Universal ffprobe fallback for exotic audiophile containers (APE, WavPack, DSD, MKA, AC3, DTS...)
     if (meta.durationMs <= 0 || meta.sampleRate <= 0 || meta.title.isEmpty()) {
         if (ext != QStringLiteral("flac") && ext != QStringLiteral("wav") && ext != QStringLiteral("mp3")) {
-            probeWithFfprobe(filePath, meta);
+            probeWithFfprobe(actualPath, meta);
         }
     }
 
-    applyFilenameFallbacks(filePath, meta);
+    applyFilenameFallbacks(actualPath, meta);
     return meta;
 }
 
@@ -1028,8 +1484,7 @@ namespace {
 QString decodeId3RawString(uint8_t encoding, const QByteArray& raw) {
     QByteArray payload = raw;
     if (encoding == 0) {
-        while (!payload.isEmpty() && payload.endsWith('\0')) payload.chop(1);
-        return QString::fromLatin1(payload);
+        return decodeLegacyLatin1OrGbk(payload);
     }
     if (encoding == 3) {
         while (!payload.isEmpty() && payload.endsWith('\0')) payload.chop(1);
@@ -1207,11 +1662,19 @@ QString readMp3EmbeddedLyrics(QFile& file) {
 } // namespace
 
 QString MetadataReader::readEmbeddedLyrics(const QString& filePath) {
-    if (filePath.isEmpty()) {
+    const QString actualPath = core::realAudioFilePath(filePath);
+    if (actualPath.isEmpty()) {
         return {};
     }
-    const QString ext = QFileInfo(filePath).suffix().toLower();
-    QFile file(filePath);
+
+#ifdef FLOWALBUM_HAS_TAGLIB
+    if (QString tagLyrics = readEmbeddedLyricsWithTagLib(actualPath); !tagLyrics.trimmed().isEmpty()) {
+        return tagLyrics;
+    }
+#endif
+
+    const QString ext = QFileInfo(actualPath).suffix().toLower();
+    QFile file(actualPath);
     if (!file.open(QIODevice::ReadOnly)) {
         return {};
     }

@@ -40,6 +40,7 @@ AppController::AppController(QObject* parent)
 
     connect(&m_audioEngine, &audio::GaplessAudioEngine::currentTrackChanged, this, [this](int index) {
         syncCurrentTrackFromEngine(index);
+        m_libraryMetaController.flushDeferredTagWrites();
         saveSessionNow();
     });
 
@@ -49,11 +50,12 @@ AppController::AppController(QObject* parent)
             m_durationMs = dur;
             emit positionChanged();
         }
-        // Keep lyrics moving even if fullscreen overlay / 60 fps FrameAnimation is not active
-        m_lyricModel.updatePlaybackPosition(pos);
+        // Feed smoothly interpolated audio clock so lyrics never regress by 50ms jumps
+        m_lyricModel.updatePlaybackPosition(m_audioEngine.interpolatedPositionMs());
     });
 
     connect(&m_audioEngine, &audio::GaplessAudioEngine::albumFinished, this, [this]() {
+        m_libraryMetaController.flushDeferredTagWrites();
         saveSessionNow();
     });
 
@@ -145,6 +147,7 @@ AppController::~AppController() {
     m_eqController.saveNow();
     saveSessionNow();
     m_audioEngine.shutdown();
+    m_libraryMetaController.flushDeferredTagWrites();
 }
 
 bool AppController::initialize(const QString& dataDirOverride) {
@@ -182,19 +185,62 @@ bool AppController::initialize(const QString& dataDirOverride) {
     }
 
     m_uiPrefs = m_db->loadUiPreferences();
+    m_lyricModel.setChineseMode(m_uiPrefs.lyricChineseMode);
     emit uiPreferencesChanged();
 
     m_eqController.initialize(m_db.get());
     m_audioOutputController.initialize(m_db.get());
 
+    const QString coversDir = QDir(dataDir).filePath(QStringLiteral("covers"));
+    m_libraryMetaController.initialize(m_db.get(), coversDir);
+    connect(&m_libraryMetaController, &LibraryMetadataController::libraryMetadataUpdated, this,
+            [this](qint64 updatedAlbumId) {
+        reloadAlbumsFromDb();
+        if (!m_isViewingPhysicalCd && m_selectedAlbum.id == updatedAlbumId && updatedAlbumId > 0) {
+            openAlbum(updatedAlbumId);
+        }
+        if (!m_isPlayingPhysicalCd && m_playingAlbum.id == updatedAlbumId && updatedAlbumId > 0 && m_db) {
+            const auto freshAlbum = m_db->loadAlbumById(updatedAlbumId);
+            if (freshAlbum.id > 0) {
+                m_playingAlbum = freshAlbum;
+                const auto freshTracks = m_db->loadTracksForAlbum(updatedAlbumId);
+                for (const auto& t : freshTracks) {
+                    if (t.id == m_playingTrack.id) {
+                        const bool metaChanged = (m_playingTrack.title != t.title || m_playingTrack.artist != t.artist);
+                        m_playingTrack.title = t.title;
+                        m_playingTrack.artist = t.artist;
+                        if (metaChanged) {
+                            requestLyricsForPlayingTrack(false);
+                        }
+                        break;
+                    }
+                }
+                emit playbackInfoChanged();
+                emit playingThemeChanged();
+            }
+        }
+    });
+
     m_scanner = std::make_unique<core::LibraryScanner>(
         *m_db,
-        QDir(dataDir).filePath(QStringLiteral("covers")),
+        coversDir,
         this
     );
 
+    const QString lyricsCacheDir = QDir(dataDir).filePath(QStringLiteral("lyrics_cache"));
+    // Purge legacy V0.5 disk .miss negative cache files on startup so newly matched lyrics load immediately
+    {
+        const QDir legacyMissDir(lyricsCacheDir);
+        if (legacyMissDir.exists()) {
+            const QStringList missFiles = legacyMissDir.entryList({QStringLiteral("*.miss")}, QDir::Files);
+            for (const QString& mf : missFiles) {
+                QFile::remove(legacyMissDir.filePath(mf));
+            }
+        }
+    }
+
     m_lyricService = std::make_unique<lyrics::LyricService>(
-        QDir(dataDir).filePath(QStringLiteral("lyrics_cache")),
+        lyricsCacheDir,
         nullptr,
         this
     );
@@ -210,8 +256,20 @@ bool AppController::initialize(const QString& dataDirOverride) {
         if (trackId != m_playingTrack.id) {
             return;
         }
+        if (m_pendingManualOverrideTrackId == trackId) {
+            m_pendingManualOverrideTrackId = 0;
+            if (!m_isPlayingPhysicalCd && m_db && trackId > 0 && !doc.sourcePath.isEmpty()) {
+                m_playingTrack.lyricOverridePath = doc.sourcePath;
+                m_db->setTrackLyricOverride(trackId, doc.sourcePath);
+            }
+        }
         m_lyricModel.setDocument(doc);
         m_lyricModel.updatePlaybackPosition(m_audioEngine.interpolatedPositionMs());
+    });
+
+    connect(m_lyricService.get(), &lyrics::LyricService::candidatesReady, this,
+            [this](const QVector<lyrics::LyricCandidate>& candidates, const QString& status) {
+        m_lyricModel.setCandidateResults(candidates, status);
     });
 
     connect(m_scanner.get(), &core::LibraryScanner::scanStarted, this, [this](const QString&) {
@@ -226,11 +284,17 @@ bool AppController::initialize(const QString& dataDirOverride) {
     });
 
     connect(m_scanner.get(), &core::LibraryScanner::scanFinished, this, [this](int albums, int tracks) {
+        if (!m_pendingRescanFolders.isEmpty()) {
+            const QString nextFolder = m_pendingRescanFolders.takeFirst();
+            reloadAlbumsFromDb();
+            m_scanner->scanFolderAsync(nextFolder);
+            return;
+        }
         m_isScanning = false;
         m_scanStatusText = QStringLiteral("已导入 %1 张专辑 · %2 首曲目").arg(albums).arg(tracks);
         emit scanStateChanged();
         reloadAlbumsFromDb();
-        if (m_selectedAlbum.id > 0) {
+        if (!m_isViewingPhysicalCd && m_selectedAlbum.id > 0) {
             openAlbum(m_selectedAlbum.id);
         }
     });
@@ -427,12 +491,39 @@ void AppController::setDetailTrackLayout(const QString& layout) {
 
 void AppController::setThemeId(const QString& themeId) {
     QString normalized = QStringLiteral("classic");
-    if (themeId == QStringLiteral("christmas") || themeId == QStringLiteral("halloween") ||
+    if (themeId == QStringLiteral("walnut") || themeId == QStringLiteral("gallery") ||
+        themeId == QStringLiteral("christmas") || themeId == QStringLiteral("halloween") ||
         themeId == QStringLiteral("sakura") || themeId == QStringLiteral("ocean")) {
         normalized = themeId;
     }
     if (m_uiPrefs.themeId == normalized) return;
     m_uiPrefs.themeId = normalized;
+    emit uiPreferencesChanged();
+    scheduleSaveUiPreferences();
+}
+
+void AppController::setLyricBlurEnabled(bool enabled) {
+    if (m_uiPrefs.lyricBlurEnabled == enabled) return;
+    m_uiPrefs.lyricBlurEnabled = enabled;
+    emit uiPreferencesChanged();
+    scheduleSaveUiPreferences();
+}
+
+void AppController::setWriteTagsToFiles(bool enabled) {
+    if (m_uiPrefs.writeTagsToFiles == enabled) return;
+    m_uiPrefs.writeTagsToFiles = enabled;
+    emit uiPreferencesChanged();
+    scheduleSaveUiPreferences();
+}
+
+void AppController::setLyricChineseMode(const QString& mode) {
+    QString normalized = mode.trimmed().toLower();
+    if (normalized != QStringLiteral("simplified") && normalized != QStringLiteral("traditional")) {
+        normalized = QStringLiteral("original");
+    }
+    if (m_uiPrefs.lyricChineseMode == normalized) return;
+    m_uiPrefs.lyricChineseMode = normalized;
+    m_lyricModel.setChineseMode(normalized);
     emit uiPreferencesChanged();
     scheduleSaveUiPreferences();
 }
@@ -469,9 +560,11 @@ void AppController::rescanLibrary() {
         return;
     }
     const QStringList folders = m_db->loadLibraryFolders();
-    if (!folders.isEmpty()) {
-        m_scanner->scanFolderAsync(folders.first());
+    if (folders.isEmpty()) {
+        return;
     }
+    m_pendingRescanFolders = folders.mid(1);
+    m_scanner->scanFolderAsync(folders.first());
 }
 
 void AppController::openAlbum(qint64 albumId) {
@@ -583,7 +676,7 @@ void AppController::playAlbumAtTrack(qint64 albumId, int trackIndex) {
     m_cdController.setActivePlayingTrackId(0);
     m_playingAlbum = album;
     if (m_audioEngine.loadAlbumQueue(tracks, trackIndex, 0, true)) {
-        syncCurrentTrackFromEngine(m_audioEngine.currentTrackIndex());
+        // loadAlbumQueue already emits currentTrackChanged -> syncCurrentTrackFromEngine
         emit playingThemeChanged();
         if (albumChanged) {
             if (!m_isViewingPhysicalCd && m_selectedAlbum.id == m_playingAlbum.id && !m_selectedBookletPages.isEmpty()) {
@@ -617,7 +710,7 @@ void AppController::playPhysicalCdAtTrack(int trackIndex) {
     emit playingBookletChanged();
 
     if (m_audioEngine.loadAlbumQueue(tracks, trackIndex, 0, true)) {
-        syncCurrentTrackFromEngine(m_audioEngine.currentTrackIndex());
+        // loadAlbumQueue already emits currentTrackChanged -> syncCurrentTrackFromEngine
         emit playingThemeChanged();
     }
 }
@@ -755,6 +848,10 @@ void AppController::refetchLyrics() {
     if (m_playingTrack.id == 0) {
         return;
     }
+    m_playingTrack.lyricOverridePath.clear();
+    if (!m_isPlayingPhysicalCd && m_db && m_playingTrack.id > 0) {
+        m_db->setTrackLyricOverride(m_playingTrack.id, {});
+    }
     requestLyricsForPlayingTrack(true);
 }
 
@@ -773,7 +870,56 @@ void AppController::importLyricFile(const QUrl& fileUrl) {
     q.album = m_playingAlbum.title;
     q.durationMs = m_durationMs > 0 ? m_durationMs : m_playingTrack.durationMs;
     q.filePath = m_isPlayingPhysicalCd ? QString() : m_playingTrack.filePath;
+    m_pendingManualOverrideTrackId = m_playingTrack.id;
     m_lyricService->importLocalLyrics(q, localPath);
+}
+
+void AppController::searchLyricsOnline(const QString& query) {
+    if (!m_lyricService || m_playingTrack.id == 0) {
+        return;
+    }
+    lyrics::LyricQuery q;
+    q.trackId = m_playingTrack.id;
+    q.title = m_playingTrack.title;
+    q.artist = !m_playingTrack.artist.isEmpty() ? m_playingTrack.artist : m_playingAlbum.artist;
+    q.album = m_playingAlbum.title;
+    q.durationMs = m_durationMs > 0 ? m_durationMs : m_playingTrack.durationMs;
+    q.filePath = m_isPlayingPhysicalCd ? QString() : m_playingTrack.filePath;
+    m_lyricModel.setCandidateSearching(true, QStringLiteral("正在并发检索网易云 / 酷狗 / QQ 音乐 / LRCLIB..."));
+    m_lyricService->searchCandidates(q, query.trimmed());
+}
+
+void AppController::selectLyricCandidate(int index) {
+    if (!m_lyricService || m_playingTrack.id == 0) {
+        return;
+    }
+    const lyrics::LyricCandidate cand = m_lyricModel.candidateAt(index);
+    if (cand.id.isEmpty() && cand.cachedSyncedText.isEmpty()) {
+        return;
+    }
+    lyrics::LyricQuery q;
+    q.trackId = m_playingTrack.id;
+    q.title = m_playingTrack.title;
+    q.artist = !m_playingTrack.artist.isEmpty() ? m_playingTrack.artist : m_playingAlbum.artist;
+    q.album = m_playingAlbum.title;
+    q.durationMs = m_durationMs > 0 ? m_durationMs : m_playingTrack.durationMs;
+    q.filePath = m_isPlayingPhysicalCd ? QString() : m_playingTrack.filePath;
+    m_pendingManualOverrideTrackId = m_playingTrack.id;
+    m_lyricService->selectManualCandidate(q, cand);
+}
+
+void AppController::exportCurrentLyrics() {
+    if (!m_lyricService || m_playingTrack.id == 0 || m_isPlayingPhysicalCd) {
+        return;
+    }
+    lyrics::LyricQuery q;
+    q.trackId = m_playingTrack.id;
+    q.title = m_playingTrack.title;
+    q.artist = !m_playingTrack.artist.isEmpty() ? m_playingTrack.artist : m_playingAlbum.artist;
+    q.album = m_playingAlbum.title;
+    q.durationMs = m_durationMs > 0 ? m_durationMs : m_playingTrack.durationMs;
+    q.filePath = core::realAudioFilePath(m_playingTrack.filePath);
+    m_lyricService->exportSidecarLyrics(q, m_lyricModel.sourcePath());
 }
 
 void AppController::reloadAlbumsFromDb() {
@@ -859,7 +1005,7 @@ void AppController::restoreLastSession() {
 
     m_playingAlbum = album;
     if (m_audioEngine.loadAlbumQueue(tracks, startIndex, snap.positionMs, false)) {
-        syncCurrentTrackFromEngine(startIndex);
+        // loadAlbumQueue already emits currentTrackChanged -> syncCurrentTrackFromEngine
         m_positionMs = m_audioEngine.positionMs();
         m_durationMs = m_audioEngine.durationMs();
         emit positionChanged();
@@ -875,13 +1021,14 @@ void AppController::syncCurrentTrackFromEngine(int trackIndex) {
     }
 
     m_playingTrack = queue[trackIndex];
-    // Refresh loved state & per-track lyric offset from SQLite for local library tracks
+    // Refresh loved state, per-track lyric offset & manual lyric override from SQLite
     if (!m_isPlayingPhysicalCd && m_db && m_playingAlbum.id > 0) {
         const auto freshTracks = m_db->loadTracksForAlbum(m_playingAlbum.id);
         for (const auto& t : freshTracks) {
             if (t.id == m_playingTrack.id) {
                 m_playingTrack.isLoved = t.isLoved;
                 m_playingTrack.lyricOffsetMs = t.lyricOffsetMs;
+                m_playingTrack.lyricOverridePath = t.lyricOverridePath;
                 break;
             }
         }
@@ -892,7 +1039,9 @@ void AppController::syncCurrentTrackFromEngine(int trackIndex) {
     m_durationMs = m_audioEngine.durationMs();
     m_positionMs = m_audioEngine.positionMs();
 
+    m_pendingManualOverrideTrackId = 0;
     m_lyricModel.clear();
+    m_lyricModel.clearCandidates();
     m_lyricModel.setUserOffsetMs(m_playingTrack.lyricOffsetMs);
     emit playbackInfoChanged();
     emit positionChanged();
@@ -910,7 +1059,8 @@ void AppController::requestLyricsForPlayingTrack(bool forceRefresh) {
     q.artist = !m_playingTrack.artist.isEmpty() ? m_playingTrack.artist : m_playingAlbum.artist;
     q.album = m_playingAlbum.title;
     q.durationMs = m_durationMs > 0 ? m_durationMs : m_playingTrack.durationMs;
-    q.filePath = m_isPlayingPhysicalCd ? QString() : m_playingTrack.filePath;
+    q.filePath = m_isPlayingPhysicalCd ? QString() : core::realAudioFilePath(m_playingTrack.filePath);
+    q.overridePath = m_isPlayingPhysicalCd ? QString() : m_playingTrack.lyricOverridePath;
     m_lyricService->requestLyrics(q, forceRefresh);
 }
 

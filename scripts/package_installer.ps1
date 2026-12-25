@@ -29,11 +29,37 @@ try {
             Copy-Item $src -Destination $stageDir
         }
     }
+    # Bundle in-process FFmpeg 9.1 audio-only runtime DLLs (universal format decoding, zero CLI spawn)
+    foreach ($pattern in @("avcodec-*.dll", "avformat-*.dll", "swresample-*.dll", "avutil-*.dll")) {
+        Get-ChildItem (Join-Path $buildDir $pattern) -ErrorAction SilentlyContinue | ForEach-Object {
+            Copy-Item $_.FullName -Destination $stageDir -Force
+        }
+    }
     $d3d = Join-Path $buildDir "D3Dcompiler_47.dll"
     if ((Test-Path $d3d) -and !(Test-Path (Join-Path $stageDir "D3Dcompiler_47.dll"))) {
         Copy-Item $d3d -Destination $stageDir
     }
     Get-ChildItem (Join-Path $stageDir "sqldrivers") -Exclude "qsqlite.dll" -ErrorAction SilentlyContinue | Remove-Item -Force
+
+    # Verify standalone zero-PATH launchability before building installer
+    Write-Host "[2.5/4] Verifying standalone clean-PATH launch..." -ForegroundColor Cyan
+    $oldPath = $env:PATH
+    try {
+        $env:PATH = "C:\Windows\System32;C:\Windows"
+        $probeDir = Join-Path $env:TEMP "FlowAlbum_StageProbe"
+        New-Item -ItemType Directory -Force -Path $probeDir | Out-Null
+        $proc = Start-Process -FilePath (Join-Path $stageDir "FlowAlbum.exe") -ArgumentList @("--data-dir", $probeDir) -PassThru
+        Start-Sleep -Milliseconds 1800
+        if ($proc.HasExited) {
+            throw "Standalone staged FlowAlbum.exe exited prematurely with code $($proc.ExitCode)"
+        }
+        $proc.CloseMainWindow() | Out-Null
+        Start-Sleep -Milliseconds 600
+        if (!$proc.HasExited) { $proc.Kill() }
+        Remove-Item $probeDir -Recurse -Force -ErrorAction SilentlyContinue
+    } finally {
+        $env:PATH = $oldPath
+    }
 
     Write-Host "[3/4] Compiling Inno Setup installer..." -ForegroundColor Cyan
     $iscc = @(

@@ -1,17 +1,21 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import "../theme"
 
-// Unified Album Cabinet:
-//  - Top dedicated "Optical Drive Loaded" ledge when a physical Audio CD is present
+// Architectural Bookshelf 2.0 — Unified Album Cabinet:
+//  - Dedicated Architectural Slot-in Hi-Fi CD Deck Ledge when a physical Audio CD is present
+//  - Theme-driven shelf planks (Anodized Charcoal, Warm Walnut, Light Gallery Oak/Limestone, etc.)
+//  - Smooth inertial wheel scrolling with zero scrollbar conflict
 //  - Persistent 3D CdSpineItem instances for both "shelf" (+72 deg spines) and "grid" (172x172 flat covers)
-//  - Hover 44% peeking metallic disc with shelf right-edge protection & grid right-neighbor DOF recession
 Item {
     id: root
 
+    property var themeSpec: Theme.spec(appController.themeId)
+
     property string viewMode: "shelf" // "shelf" | "grid"
     property var groups: []
-    property color shelfPlankColor: "#26282E"
+    property color shelfPlankColor: themeSpec ? themeSpec.shelfPlank : "#2B2D34"
     property var heroHiddenAlbumId: -1
     property bool heroHiddenPhysicalCd: false
 
@@ -22,8 +26,9 @@ Item {
     signal physicalCdPlayRequested()
     signal physicalCdEditRequested()
 
+    readonly property bool lightSurface: Boolean(themeSpec && themeSpec.isLight)
+
     // Queries the live unscaled resting coordinate rect of any album on the bookshelf
-    // (used when closing AlbumDetailView so the case returns to its EXACT real slot even after resize!)
     function lookupHeroRectInCabinet(albumId, isPhysicalCd) {
         if (isPhysicalCd) {
             return cdController.hasDisc ? physicalCdItem.getHeroRectIn(root) : null
@@ -50,7 +55,7 @@ Item {
     // Fixed-size Flat Grid metrics (cover ALWAYS stays 172x172 — zero jitter when resizing window!)
     readonly property int gridCoverSize: 172
     readonly property int gridColGap: 18
-    readonly property int gridRowHeight: 238 // 172 cover + 46 caption + 20 row gap
+    readonly property int gridRowHeight: 238
     readonly property int gridColumns: Math.max(1, Math.floor((innerWidth + gridColGap) / (gridCoverSize + gridColGap)))
 
     QtObject {
@@ -65,6 +70,58 @@ Item {
         contentHeight: mainColumn.implicitHeight + 132
         clip: true
         boundsBehavior: Flickable.StopAtBounds
+        interactive: true
+
+        readonly property real maxContentY: Math.max(0, contentHeight - height)
+        property real inertialTargetY: 0
+
+        NumberAnimation {
+            id: inertialScrollAnim
+            target: scrollArea
+            property: "contentY"
+            duration: 320
+            easing.type: Easing.OutCubic
+        }
+
+        // Smooth inertial wheel scrolling (mouse wheel + precision trackpad)
+        WheelHandler {
+            id: smoothWheel
+            acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+            onWheel: function(event) {
+                var maxY = scrollArea.maxContentY
+                if (maxY <= 0) return
+
+                var deltaPx = 0
+                if (event.pixelDelta && Math.abs(event.pixelDelta.y) > 0) {
+                    deltaPx = -event.pixelDelta.y * 1.15
+                } else {
+                    deltaPx = -(event.angleDelta.y / 120.0) * 116.0
+                }
+
+                var baseY = inertialScrollAnim.running ? scrollArea.inertialTargetY : scrollArea.contentY
+                var nextY = Math.max(0, Math.min(maxY, baseY + deltaPx))
+                scrollArea.inertialTargetY = nextY
+                inertialScrollAnim.stop()
+                inertialScrollAnim.from = scrollArea.contentY
+                inertialScrollAnim.to = nextY
+                inertialScrollAnim.start()
+            }
+        }
+
+        onDraggingChanged: {
+            if (dragging) {
+                inertialScrollAnim.stop()
+                inertialTargetY = contentY
+            }
+        }
+
+        onContentHeightChanged: {
+            if (contentY > maxContentY) {
+                inertialScrollAnim.stop()
+                contentY = maxContentY
+                inertialTargetY = maxContentY
+            }
+        }
 
         ScrollBar.vertical: ScrollBar {
             policy: ScrollBar.AsNeeded
@@ -78,7 +135,7 @@ Item {
             spacing: 28
 
             // =================================================================
-            // DEDICATED "OPTICAL DRIVE IN DISC" TOP SHELF GROUP (V0.4)
+            // ARCHITECTURAL SLOT-IN HI-FI CD DECK LEDGE (Physical Optical Drive)
             // =================================================================
             Column {
                 id: cdGroupBlock
@@ -87,7 +144,7 @@ Item {
                 spacing: 14
                 z: 40
 
-                // Optical drive status header + breathing dot + edit/eject CreamButtons
+                // Hi-Fi CD Deck Status Header
                 RowLayout {
                     width: parent.width
                     spacing: 10
@@ -101,17 +158,17 @@ Item {
                             anchors.verticalCenter: parent.verticalCenter
                             name: "disc"
                             size: 14
-                            color: "#8CC4FF"
+                            color: root.themeSpec ? root.themeSpec.accentSoft : "#8CC4FF"
                         }
 
-                        // Subtle breathing LED indicator
+                        // Restrained breathing deck LED indicator
                         Rectangle {
                             id: driveLed
                             anchors.verticalCenter: parent.verticalCenter
                             width: 6
                             height: 6
                             radius: 3
-                            color: cdController.isRipping ? "#F5C451" : "#6EE7B7"
+                            color: cdController.isRipping ? "#E8B848" : "#44C98C"
                             opacity: 0.9
 
                             SequentialAnimation on opacity {
@@ -125,7 +182,8 @@ Item {
                         Text {
                             anchors.verticalCenter: parent.verticalCenter
                             text: "光驱在碟"
-                            color: "#ECECF2"
+                            color: root.themeSpec ? root.themeSpec.textPrimary : "#ECECF2"
+                            font.family: Theme.fontFamily
                             font.pixelSize: 13
                             font.weight: Font.DemiBold
                         }
@@ -136,15 +194,18 @@ Item {
                         height: 20
                         radius: 10
                         implicitWidth: driveBadgeText.implicitWidth + 14
-                        color: "#148CC4FF"
+                        color: Theme.withAlpha(root.themeSpec ? root.themeSpec.accentSoft : "#8CC4FF",
+                                               root.lightSurface ? 0.14 : 0.12)
                         border.width: 1
-                        border.color: "#288CC4FF"
+                        border.color: Theme.withAlpha(root.themeSpec ? root.themeSpec.accentSoft : "#8CC4FF",
+                                                      root.lightSurface ? 0.32 : 0.28)
 
                         Text {
                             id: driveBadgeText
                             anchors.centerIn: parent
                             text: cdController.driveLetter + (cdController.driveModel !== "" ? (" · " + cdController.driveModel) : "")
-                            color: "#A8D0FF"
+                            color: root.lightSurface ? root.themeSpec.accent : "#A8D0FF"
+                            font.family: Theme.fontFamily
                             font.pixelSize: 10
                             font.weight: Font.Medium
                         }
@@ -153,7 +214,8 @@ Item {
                     Text {
                         visible: root.width >= 680 && cdController.metadataStatusText !== ""
                         text: cdController.metadataStatusText
-                        color: "#7C7C86"
+                        color: root.themeSpec ? root.themeSpec.textMuted : "#7C7C86"
+                        font.family: Theme.fontFamily
                         font.pixelSize: 11
                         elide: Text.ElideRight
                         Layout.maximumWidth: 260
@@ -162,7 +224,7 @@ Item {
                     Rectangle {
                         Layout.fillWidth: true
                         height: 1
-                        color: "#16FFFFFF"
+                        color: root.themeSpec ? root.themeSpec.borderSubtle : "#16FFFFFF"
                     }
 
                     Row {
@@ -170,6 +232,7 @@ Item {
                         Layout.alignment: Qt.AlignTop
 
                         CreamButton {
+                            themeSpec: root.themeSpec
                             iconName: "edit-tag"
                             label: "编辑标签"
                             iconSize: 14
@@ -181,6 +244,7 @@ Item {
                         }
 
                         CreamButton {
+                            themeSpec: root.themeSpec
                             iconName: "eject"
                             label: "弹出光盘"
                             iconSize: 14
@@ -194,66 +258,113 @@ Item {
                     }
                 }
 
-                // Optical drive shelf stage
+                // Optical drive shelf stage with Architectural Slot-in Hi-Fi CD Deck Ledge
                 Item {
                     id: cdStage
                     width: parent.width
                     height: root.isGrid ? (root.gridCoverSize + 46) : root.shelfRowHeight
                     Behavior on height { NumberAnimation { duration: 360; easing.type: Easing.OutCubic } }
 
-                    // Physical shelf ledge (shelf mode only)
+                    // Architectural Slot-in Hi-Fi CD Deck Ledge (shelf mode only)
                     Item {
                         x: 0
-                        y: 178
+                        y: 176
                         width: cdStage.width
-                        height: 34
+                        height: 38
                         z: 1
                         opacity: root.isGrid ? 0.0 : 1.0
                         visible: opacity > 0.01
                         Behavior on opacity { NumberAnimation { duration: 320; easing.type: Easing.OutCubic } }
 
+                        // Recessed brushed top deck surface
                         Rectangle {
                             anchors.top: parent.top
                             anchors.left: parent.left
                             anchors.right: parent.right
-                            height: 14
+                            height: 15
+                            radius: 2
                             gradient: Gradient {
-                                GradientStop { position: 0.0; color: "#181B22" }
-                                GradientStop { position: 0.65; color: "#21252E" }
-                                GradientStop { position: 1.0; color: "#2A2F3A" }
+                                GradientStop { position: 0.00; color: root.themeSpec ? root.themeSpec.shelfTopNear : "#181B22" }
+                                GradientStop { position: 0.72; color: root.themeSpec ? root.themeSpec.shelfTopFar : "#232730" }
+                                GradientStop { position: 1.00; color: root.shelfPlankColor }
                             }
                         }
 
+                        // Precision machined Hi-Fi CD front faceplate with slot-in slit detail
                         Rectangle {
                             anchors.top: parent.top
-                            anchors.topMargin: 14
+                            anchors.topMargin: 15
                             anchors.left: parent.left
                             anchors.right: parent.right
-                            height: 6
+                            height: 9
                             radius: 2
                             color: root.shelfPlankColor
                             Behavior on color { ColorAnimation { duration: 420 } }
 
+                            // Top anodized specular bevel tinted delicately with deck accent
                             Rectangle {
-                                anchors.top: parent.top; anchors.left: parent.left; anchors.right: parent.right
-                                height: 1; color: "#2A8CC4FF"
+                                anchors.top: parent.top
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                height: 1
+                                color: Theme.withAlpha(root.themeSpec ? root.themeSpec.accentSoft : "#8CC4FF",
+                                                       root.lightSurface ? 0.45 : 0.34)
                             }
+
+                            // Minimalist recessed slot-in disc loading mouth on right half of deck plinth
                             Rectangle {
-                                anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
-                                height: 1; color: "#52000000"
+                                visible: cdStage.width >= 540
+                                anchors.verticalCenter: parent.verticalCenter
+                                anchors.right: parent.right
+                                anchors.rightMargin: 28
+                                width: Math.min(200, cdStage.width * 0.24)
+                                height: 2
+                                radius: 1
+                                color: root.lightSurface ? "#48191A1E" : "#80000000"
+
+                                Rectangle {
+                                    anchors.top: parent.bottom
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    height: 1
+                                    color: root.lightSurface ? "#80FFFFFF" : "#18FFFFFF"
+                                }
+                            }
+
+                            // Tiny deck indicator pip beside slot
+                            Rectangle {
+                                visible: cdStage.width >= 540
+                                anchors.verticalCenter: parent.verticalCenter
+                                anchors.right: parent.right
+                                anchors.rightMargin: 16
+                                width: 4
+                                height: 2
+                                radius: 1
+                                color: cdController.isRipping ? "#E8B848" : (root.themeSpec ? root.themeSpec.accentSoft : "#8CC4FF")
+                                opacity: 0.75
+                            }
+
+                            // Crisp bottom shadow seam
+                            Rectangle {
+                                anchors.bottom: parent.bottom
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                height: 1
+                                color: root.lightSurface ? "#1E191A1E" : "#56000000"
                             }
                         }
 
+                        // Soft architectural under-deck shadow
                         Rectangle {
                             anchors.top: parent.top
-                            anchors.topMargin: 20
+                            anchors.topMargin: 24
                             anchors.left: parent.left
                             anchors.right: parent.right
-                            height: 11
+                            height: 12
                             gradient: Gradient {
-                                GradientStop { position: 0.0; color: "#2C000000" }
-                                GradientStop { position: 0.55; color: "#0D000000" }
-                                GradientStop { position: 1.0; color: "#00000000" }
+                                GradientStop { position: 0.00; color: root.lightSurface ? "#18181612" : "#34000000" }
+                                GradientStop { position: 0.55; color: root.lightSurface ? "#08181612" : "#10000000" }
+                                GradientStop { position: 1.00; color: "transparent" }
                             }
                         }
                     }
@@ -261,6 +372,7 @@ Item {
                     // Physical CD 3D case + 4-stage insertion & reverse ejection
                     CdSpineItem {
                         id: physicalCdItem
+                        themeSpec: root.themeSpec
                         x: root.isGrid ? 0 : 10
                         y: root.isGrid ? 0 : 4
                         z: 20
@@ -298,7 +410,8 @@ Item {
                         Text {
                             width: parent.width
                             text: cdController.albumTitle !== "" ? cdController.albumTitle : "实体音频 CD"
-                            color: "#ECECF2"
+                            color: root.themeSpec ? root.themeSpec.textPrimary : "#ECECF2"
+                            font.family: Theme.fontFamily
                             font.pixelSize: 16
                             font.weight: Font.DemiBold
                             elide: Text.ElideRight
@@ -307,7 +420,8 @@ Item {
                         Text {
                             width: parent.width
                             text: cdController.albumArtist
-                            color: cdController.accentColor
+                            color: root.lightSurface ? root.themeSpec.accent : cdController.accentColor
+                            font.family: Theme.fontFamily
                             font.pixelSize: 13
                             font.weight: Font.Medium
                             elide: Text.ElideRight
@@ -316,7 +430,8 @@ Item {
                         Text {
                             width: parent.width
                             text: cdController.metaText
-                            color: "#7E7E88"
+                            color: root.themeSpec ? root.themeSpec.textSecondary : "#7E7E88"
+                            font.family: Theme.fontFamily
                             font.pixelSize: 11
                             font.features: ({ "tnum": 1 })
                             elide: Text.ElideRight
@@ -333,13 +448,13 @@ Item {
                                 width: parent.width
                                 height: 3
                                 radius: 1.5
-                                color: "#22FFFFFF"
+                                color: root.themeSpec ? root.themeSpec.borderSubtle : "#22FFFFFF"
 
                                 Rectangle {
                                     width: parent.width * cdController.ripProgress
                                     height: parent.height
                                     radius: 1.5
-                                    color: "#8CC4FF"
+                                    color: root.themeSpec ? root.themeSpec.accentSoft : "#8CC4FF"
                                     Behavior on width { NumberAnimation { duration: 180 } }
                                 }
                             }
@@ -347,7 +462,8 @@ Item {
                             Text {
                                 y: 10
                                 text: cdController.ripStatusText
-                                color: "#9EA0AA"
+                                color: root.themeSpec ? root.themeSpec.textSecondary : "#9EA0AA"
+                                font.family: Theme.fontFamily
                                 font.pixelSize: 10
                                 font.features: ({ "tnum": 1 })
                             }
@@ -391,14 +507,16 @@ Item {
 
                         Text {
                             text: groupBlock.modelData.title
-                            color: "#8E8E93"
+                            color: root.themeSpec ? root.themeSpec.textSecondary : "#8E8E93"
+                            font.family: Theme.fontFamily
                             font.pixelSize: 13
                             font.weight: Font.DemiBold
                         }
 
                         Text {
                             text: groupBlock.albumCount
-                            color: "#5C5C62"
+                            color: root.themeSpec ? root.themeSpec.textMuted : "#5C5C62"
+                            font.family: Theme.fontFamily
                             font.pixelSize: 11
                             font.features: ({ "tnum": 1 })
                         }
@@ -406,11 +524,11 @@ Item {
                         Rectangle {
                             Layout.fillWidth: true
                             height: 1
-                            color: "#10FFFFFF"
+                            color: root.themeSpec ? root.themeSpec.borderSubtle : "#10FFFFFF"
                         }
                     }
 
-                    // Unified coordinate stage hosting both shelf ledges and persistent 3D CD instances
+                    // Unified coordinate stage hosting both theme-driven shelf ledges and persistent 3D CD instances
                     Item {
                         id: stage
                         width: parent.width
@@ -425,7 +543,7 @@ Item {
                         property int hoveredShelfIndex: -1
                         property int hoveredGridIndex: -1
 
-                        // Physical Shelf Ledges
+                        // Theme-driven Architectural Shelf Planks (Charcoal / Warm Walnut / Light Gallery Oak)
                         Repeater {
                             model: groupBlock.shelfRowCount
 
@@ -440,48 +558,66 @@ Item {
                                 visible: opacity > 0.01
                                 Behavior on opacity { NumberAnimation { duration: 320; easing.type: Easing.OutCubic } }
 
+                                // Top angled shelf plane (shelfTopNear -> shelfTopFar)
                                 Rectangle {
                                     anchors.top: parent.top
                                     anchors.left: parent.left
                                     anchors.right: parent.right
                                     height: 14
                                     gradient: Gradient {
-                                        GradientStop { position: 0.0; color: "#18191D" }
-                                        GradientStop { position: 0.65; color: "#212228" }
-                                        GradientStop { position: 1.0; color: "#292B31" }
+                                        GradientStop {
+                                            position: 0.00
+                                            color: root.themeSpec ? root.themeSpec.shelfTopNear : "#15161A"
+                                        }
+                                        GradientStop {
+                                            position: 0.70
+                                            color: root.themeSpec ? root.themeSpec.shelfTopFar : "#25272E"
+                                        }
+                                        GradientStop {
+                                            position: 1.00
+                                            color: root.shelfPlankColor
+                                        }
                                     }
                                 }
 
+                                // Front plank edge with theme specular highlight
                                 Rectangle {
                                     anchors.top: parent.top
                                     anchors.topMargin: 14
                                     anchors.left: parent.left
                                     anchors.right: parent.right
-                                    height: 6
+                                    height: 7
                                     radius: 2
                                     color: root.shelfPlankColor
                                     Behavior on color { ColorAnimation { duration: 420 } }
 
                                     Rectangle {
-                                        anchors.top: parent.top; anchors.left: parent.left; anchors.right: parent.right
-                                        height: 1; color: "#20FFFFFF"
+                                        anchors.top: parent.top
+                                        anchors.left: parent.left
+                                        anchors.right: parent.right
+                                        height: 1
+                                        color: root.themeSpec ? root.themeSpec.shelfEdgeHighlight : "#24FFFFFF"
                                     }
                                     Rectangle {
-                                        anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
-                                        height: 1; color: "#52000000"
+                                        anchors.bottom: parent.bottom
+                                        anchors.left: parent.left
+                                        anchors.right: parent.right
+                                        height: 1
+                                        color: root.lightSurface ? "#1A181612" : "#52000000"
                                     }
                                 }
 
+                                // Soft underside cast shadow
                                 Rectangle {
                                     anchors.top: parent.top
-                                    anchors.topMargin: 20
+                                    anchors.topMargin: 21
                                     anchors.left: parent.left
                                     anchors.right: parent.right
-                                    height: 11
+                                    height: 12
                                     gradient: Gradient {
-                                        GradientStop { position: 0.0; color: "#2C000000" }
-                                        GradientStop { position: 0.55; color: "#0D000000" }
-                                        GradientStop { position: 1.0; color: "#00000000" }
+                                        GradientStop { position: 0.00; color: root.lightSurface ? "#16181612" : "#30000000" }
+                                        GradientStop { position: 0.55; color: root.lightSurface ? "#06181612" : "#0E000000" }
+                                        GradientStop { position: 1.00; color: "transparent" }
                                     }
                                 }
                             }
@@ -496,6 +632,8 @@ Item {
                                 id: cdItem
                                 required property int index
                                 required property var modelData
+
+                                themeSpec: root.themeSpec
 
                                 readonly property int shelfRow: Math.floor(index / root.spinesPerRow)
                                 readonly property int shelfCol: index % root.spinesPerRow
@@ -515,7 +653,7 @@ Item {
                                             ? -(expandedRightEdge - maxVisibleRight)
                                             : 0
 
-                                // Flat grid right-neighbor depth-of-field recession (same row, immediate right column)
+                                // Flat grid right-neighbor depth-of-field recession
                                 isRightNeighborOfHovered: root.isGrid &&
                                                           stage.hoveredGridIndex >= 0 &&
                                                           Math.floor(stage.hoveredGridIndex / root.gridColumns) === gridRow &&

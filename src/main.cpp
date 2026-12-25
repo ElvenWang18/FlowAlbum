@@ -11,7 +11,7 @@ int main(int argc, char* argv[]) {
     QGuiApplication app(argc, argv);
     app.setOrganizationName(QStringLiteral("FlowAlbum"));
     app.setApplicationName(QStringLiteral("FlowAlbum"));
-    app.setApplicationVersion(QStringLiteral("0.4.0"));
+    app.setApplicationVersion(QStringLiteral("1.0.0"));
     app.setWindowIcon(QIcon(QStringLiteral(":/icons/app-icon.svg")));
 
     // Clean modern sans-serif typography for Chinese + English metadata
@@ -45,6 +45,7 @@ int main(int argc, char* argv[]) {
     engine.rootContext()->setContextProperty(QStringLiteral("eqController"), controller.eqController());
     engine.rootContext()->setContextProperty(QStringLiteral("audioOutputController"), controller.audioOutputController());
     engine.rootContext()->setContextProperty(QStringLiteral("cdController"), controller.cdController());
+    engine.rootContext()->setContextProperty(QStringLiteral("libraryMetaController"), controller.libraryMetaController());
     engine.rootContext()->setContextProperty(QStringLiteral("windowHelper"), controller.windowHelper());
 
     QObject::connect(

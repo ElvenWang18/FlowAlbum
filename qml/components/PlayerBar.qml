@@ -2,18 +2,23 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Effects
 import QtQuick.Layouts
+import "../theme"
 
 Rectangle {
     id: root
+
+    property var themeSpec: Theme.spec(appController.themeId)
 
     signal immersiveRequested()
     signal eqRequested()
     signal audioOutputRequested()
     signal playingAlbumRequested(var heroRect)
 
-    property color dockColor: "#F2161619"
-    property color accentColor: "#F2F2F7"
-    property color separatorColor: "#18FFFFFF"
+    property color dockColor: themeSpec ? themeSpec.bgDock : "#F2131418"
+    property color accentColor: themeSpec ? themeSpec.accent : "#EAEAF0"
+    property color separatorColor: themeSpec ? themeSpec.borderSubtle : "#14FFFFFF"
+
+    readonly property bool lightSurface: Boolean(themeSpec && themeSpec.isLight)
 
     height: 86
     color: dockColor
@@ -45,6 +50,7 @@ Rectangle {
             NumberAnimation { target: root; property: "deckCatchGlow"; to: 0.00; duration: 420; easing.type: Easing.OutQuad }
         }
     }
+
     readonly property bool compactMode: width < 680
     readonly property bool ultraNarrow: width < 460
     readonly property int rightToolSpacing: ultraNarrow ? 2 : 6
@@ -54,7 +60,7 @@ Rectangle {
     readonly property int rightIconsWidth: rightIconCount * 32 + Math.max(0, rightIconCount - 1) * rightToolSpacing
     readonly property bool showInlineVolumeSlider: !compactMode && (rightAvailableWidth >= rightIconsWidth + 86)
     readonly property bool showQualityBadge: appController.playingQualityBadge !== "" &&
-                                             (rightAvailableWidth >= rightIconsWidth + (showInlineVolumeSlider ? 86 : 0) + qualityBadgeMeasure.implicitWidth + 22)
+                                             (rightAvailableWidth >= rightIconsWidth + (showInlineVolumeSlider ? 86 : 0) + qualityBadgeMeasure.implicitWidth + 32)
     readonly property string volumeIconName: (appController.isMuted || appController.volume <= 0.01)
                                              ? "volume-mute"
                                              : (appController.volume < 0.5 ? "volume-low" : "volume-high")
@@ -64,8 +70,10 @@ Rectangle {
         id: qualityBadgeMeasure
         visible: false
         text: appController.playingQualityBadge
+        font.family: Theme.fontFamily
         font.pixelSize: 10
         font.weight: Font.Medium
+        font.features: ({ "tnum": 1 })
     }
 
     QtObject {
@@ -73,7 +81,7 @@ Rectangle {
         property var meltedButton: null
     }
 
-    // Top 1px subtle separator
+    // Top 1px subtle architectural separator
     Rectangle {
         anchors.top: parent.top
         anchors.left: parent.left
@@ -82,7 +90,7 @@ Rectangle {
         color: root.separatorColor
     }
 
-    // Upper Row (54px, high z so CreamButtons melt cleanly above bottom progress strip without clipping)
+    // Upper Row (54px, high z so upward-melting CreamButtons float cleanly above dock top!)
     Item {
         id: topRow
         anchors.top: parent.top
@@ -111,19 +119,18 @@ Rectangle {
 
                 RoundedCoverArt {
                     anchors.fill: parent
+                    themeSpec: root.themeSpec
                     sourceUrl: appController.playingCoverUrl
                     radius: 6
-                    fallbackColor: "#2C2C2E"
                     fallbackIcon: "music-note"
                     fallbackIconSize: 18
-                    fallbackIconColor: "#58FFFFFF"
                     decodeSize: 128
                 }
 
                 Rectangle {
                     anchors.fill: parent
                     radius: 6
-                    color: "#70000000"
+                    color: "#78000000"
                     opacity: (appController.hasActivePlayback && miniCoverMouse.containsMouse) ? 1.0 : 0.0
                     Behavior on opacity { NumberAnimation { duration: 140 } }
 
@@ -141,11 +148,9 @@ Rectangle {
                     color: "transparent"
                     border.width: root.deckCatchGlow > 0.05 ? 1.5 : 1
                     border.color: root.deckCatchGlow > 0.05
-                                  ? Qt.rgba(Qt.color(appController.playingAccentColor).r,
-                                            Qt.color(appController.playingAccentColor).g,
-                                            Qt.color(appController.playingAccentColor).b,
-                                            0.22 + 0.65 * root.deckCatchGlow)
-                                  : "#18FFFFFF"
+                                  ? Theme.withAlpha(appController.playingAccentColor !== "" ? appController.playingAccentColor : root.accentColor,
+                                                    0.22 + 0.65 * root.deckCatchGlow)
+                                  : (root.themeSpec ? root.themeSpec.borderSubtle : "#18FFFFFF")
                 }
 
                 MouseArea {
@@ -170,7 +175,8 @@ Rectangle {
                     Text {
                         Layout.fillWidth: true
                         text: appController.hasActivePlayback ? appController.playingTrackTitle : "未在播放"
-                        color: "#F5F5F7"
+                        color: root.themeSpec ? root.themeSpec.textPrimary : "#F5F5F7"
+                        font.family: Theme.fontFamily
                         font.pixelSize: 13
                         font.weight: Font.Medium
                         elide: Text.ElideRight
@@ -193,7 +199,9 @@ Rectangle {
                             anchors.centerIn: parent
                             name: appController.playingTrackLoved ? "heart-filled" : "heart-outline"
                             size: 14
-                            color: appController.playingTrackLoved ? "#FA4B66" : "#8E8E93"
+                            color: appController.playingTrackLoved
+                                   ? "#FA4B66"
+                                   : (root.themeSpec ? root.themeSpec.textSecondary : "#8E8E93")
                         }
 
                         MouseArea {
@@ -211,7 +219,10 @@ Rectangle {
                              ? appController.playingTrackArtist
                              : (appController.playingTrackArtist + " — " + appController.playingAlbumTitle))
                           : "选择一张专辑开始聆听"
-                    color: albumSubMouse.containsMouse && appController.hasActivePlayback ? "#C8C8CE" : "#8E8E93"
+                    color: albumSubMouse.containsMouse && appController.hasActivePlayback
+                           ? (root.themeSpec ? root.themeSpec.textPrimary : "#C8C8CE")
+                           : (root.themeSpec ? root.themeSpec.textSecondary : "#8E8E93")
+                    font.family: Theme.fontFamily
                     font.pixelSize: 11
                     elide: Text.ElideRight
 
@@ -229,7 +240,7 @@ Rectangle {
             }
         }
 
-        // Center: Strictly centered pure-white SVG transport controls
+        // Center: Strictly centered SVG transport controls (theme-adaptive!)
         Row {
             anchors.centerIn: parent
             spacing: root.ultraNarrow ? 14 : 20
@@ -245,7 +256,9 @@ Rectangle {
                     anchors.centerIn: parent
                     name: "prev"
                     size: 18
-                    color: prevMouse.containsMouse ? "#FFFFFF" : "#D6D6DC"
+                    color: prevMouse.containsMouse
+                           ? (root.themeSpec ? root.themeSpec.iconActive : "#FFFFFF")
+                           : (root.themeSpec ? root.themeSpec.iconDefault : "#D6D6DC")
                 }
 
                 MouseArea {
@@ -263,16 +276,19 @@ Rectangle {
                 height: 34
                 radius: 17
                 anchors.verticalCenter: parent.verticalCenter
-                color: playMouse.containsMouse ? "#FFFFFF" : "#EBEBF0"
+                color: root.lightSurface
+                       ? (playMouse.containsMouse ? "#2B2D35" : "#191A1E")
+                       : (playMouse.containsMouse ? "#FFFFFF" : "#EBEBF0")
                 scale: playMouse.pressed ? 0.93 : 1.0
                 Behavior on scale { NumberAnimation { duration: 100 } }
+                Behavior on color { ColorAnimation { duration: 140 } }
 
                 SvgIcon {
                     anchors.centerIn: parent
                     anchors.horizontalCenterOffset: appController.isPlaying ? 0 : 1
                     name: appController.isPlaying ? "pause" : "play"
                     size: 16
-                    color: "#141416"
+                    color: root.lightSurface ? "#FFFFFF" : "#141416"
                 }
 
                 MouseArea {
@@ -295,7 +311,9 @@ Rectangle {
                     anchors.centerIn: parent
                     name: "next"
                     size: 18
-                    color: nextMouse.containsMouse ? "#FFFFFF" : "#D6D6DC"
+                    color: nextMouse.containsMouse
+                           ? (root.themeSpec ? root.themeSpec.iconActive : "#FFFFFF")
+                           : (root.themeSpec ? root.themeSpec.iconDefault : "#D6D6DC")
                 }
 
                 MouseArea {
@@ -309,71 +327,101 @@ Rectangle {
             }
         }
 
-        // Right: Quality micro-text + CreamButton tools (mathematically collision-free with center controls!)
+        // Right: Refined 1px lossless micro-pill + Upward-Melting CreamButton tools
         Row {
             anchors.right: parent.right
             anchors.rightMargin: root.ultraNarrow ? 10 : 18
             y: 11
             spacing: root.rightToolSpacing
 
-            Text {
+            // Refined 1px thin-bordered lossless quality micro-pill
+            Item {
                 visible: root.showQualityBadge
+                width: qualityPill.width + 6
                 height: 32
-                verticalAlignment: Text.AlignVCenter
-                text: appController.playingQualityBadge
-                color: "#76767E"
-                font.pixelSize: 10
-                font.weight: Font.Medium
-                rightPadding: 6
+
+                Rectangle {
+                    id: qualityPill
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.left: parent.left
+                    height: 20
+                    width: qualityBadgeTxt.implicitWidth + 14
+                    radius: 5
+                    color: root.lightSurface ? "#0A191A1E" : "#0EFFFFFF"
+                    border.width: 1
+                    border.color: root.themeSpec ? root.themeSpec.borderSubtle : "#1CFFFFFF"
+
+                    Text {
+                        id: qualityBadgeTxt
+                        anchors.centerIn: parent
+                        text: appController.playingQualityBadge
+                        color: root.themeSpec ? root.themeSpec.textSecondary : "#989AA4"
+                        font.family: Theme.fontFamily
+                        font.pixelSize: 10
+                        font.weight: Font.Medium
+                        font.features: ({ "tnum": 1 })
+                        font.letterSpacing: 0.2
+                    }
+                }
             }
 
             CreamButton {
+                themeSpec: root.themeSpec
+                meltDirection: "up"
                 iconName: audioOutputController.dualOutputActive ? "dual-output" : "output-device"
                 label: "音频输出"
                 iconSize: 15
                 active: audioOutputController.exclusiveActive || audioOutputController.dualOutputActive
                 hasBadgeDot: audioOutputController.exclusiveActive || audioOutputController.dualOutputActive
-                badgeColor: audioOutputController.exclusiveActive ? "#E8C372" : "#8CC4FF"
+                badgeColor: audioOutputController.exclusiveActive ? "#E8C372" : (root.themeSpec ? root.themeSpec.accentSoft : "#8CC4FF")
                 groupState: playerCreamGroup
                 onClicked: root.audioOutputRequested()
             }
 
             CreamButton {
+                themeSpec: root.themeSpec
+                meltDirection: "up"
                 iconName: "tune"
                 label: "均衡器"
                 iconSize: 15
                 active: eqController.anyChannelEnabled
                 hasBadgeDot: eqController.anyChannelEnabled
-                badgeColor: appController.playingAccentColor
+                badgeColor: root.lightSurface ? root.themeSpec.accent : appController.playingAccentColor
                 groupState: playerCreamGroup
                 onClicked: root.eqRequested()
             }
 
             CreamButton {
                 visible: appController.hasActivePlayback
+                themeSpec: root.themeSpec
+                meltDirection: "up"
                 iconName: "desktop-lyrics"
                 label: "桌面歌词"
                 iconSize: 16
                 active: appController.desktopLyricEnabled
                 hasBadgeDot: appController.desktopLyricEnabled
-                badgeColor: "#8CC4FF"
+                badgeColor: root.themeSpec ? root.themeSpec.accentSoft : "#8CC4FF"
                 groupState: playerCreamGroup
                 onClicked: appController.desktopLyricEnabled = !appController.desktopLyricEnabled
             }
 
             CreamButton {
                 visible: appController.hasActivePlayback && appController.desktopLyricEnabled && appController.desktopLyricLocked
+                themeSpec: root.themeSpec
+                meltDirection: "up"
                 iconName: "unlock"
                 label: "解锁穿透"
                 iconSize: 15
-                iconColor: "#F5C451"
-                activeIconColor: "#F5C451"
+                iconColor: "#E5AE32"
+                activeIconColor: "#E5AE32"
                 groupState: playerCreamGroup
                 onClicked: appController.desktopLyricLocked = false
             }
 
             CreamButton {
                 visible: appController.hasActivePlayback
+                themeSpec: root.themeSpec
+                meltDirection: "up"
                 iconName: "expand"
                 label: "全屏歌词"
                 iconSize: 15
@@ -383,6 +431,8 @@ Rectangle {
 
             CreamButton {
                 id: volBtn
+                themeSpec: root.themeSpec
+                meltDirection: "up"
                 iconName: root.volumeIconName
                 label: !root.showInlineVolumeSlider ? "调节音量" : (appController.isMuted ? "取消静音" : "静音")
                 iconSize: 16
@@ -409,9 +459,9 @@ Rectangle {
 
                     background: Rectangle {
                         radius: 10
-                        color: "#F51C1C20"
+                        color: root.themeSpec ? root.themeSpec.surfaceRaised : "#F51C1C20"
                         border.width: 1
-                        border.color: "#26FFFFFF"
+                        border.color: root.themeSpec ? root.themeSpec.borderHighlight : "#26FFFFFF"
                     }
 
                     contentItem: RowLayout {
@@ -427,7 +477,7 @@ Rectangle {
                                 anchors.centerIn: parent
                                 name: root.volumeIconName
                                 size: 15
-                                color: "#D6D6DC"
+                                color: root.themeSpec ? root.themeSpec.iconDefault : "#D6D6DC"
                             }
                             MouseArea {
                                 anchors.fill: parent
@@ -445,13 +495,13 @@ Rectangle {
                                 width: parent.width
                                 height: popVolMouse.containsMouse || popVolMouse.pressed ? 5 : 3
                                 radius: height / 2
-                                color: "#26FFFFFF"
+                                color: root.lightSurface ? "#1E191A1E" : "#26FFFFFF"
 
                                 Rectangle {
                                     width: parent.width * (appController.isMuted ? 0 : appController.volume)
                                     height: parent.height
                                     radius: parent.radius
-                                    color: "#F2F2F7"
+                                    color: root.themeSpec ? root.themeSpec.textPrimary : "#F2F2F7"
                                 }
                             }
 
@@ -483,14 +533,14 @@ Rectangle {
                     width: parent.width
                     height: volMouse.containsMouse || volMouse.pressed ? 5 : 3
                     radius: height / 2
-                    color: "#24FFFFFF"
+                    color: root.lightSurface ? "#1A191A1E" : "#24FFFFFF"
                     Behavior on height { NumberAnimation { duration: 120 } }
 
                     Rectangle {
                         width: parent.width * (appController.isMuted ? 0 : appController.volume)
                         height: parent.height
                         radius: parent.radius
-                        color: "#E5E5EA"
+                        color: root.themeSpec ? root.themeSpec.textPrimary : "#E5E5EA"
                     }
                 }
 
@@ -510,7 +560,8 @@ Rectangle {
         }
     }
 
-    // Bottom Row (26px): Exact 10% left & right margins, central 80% full-span progress bar
+    // Bottom Row (26px): Exact 10% left & right margins, central 80% progress rail
+    // with hover scrub thumb (10px) + floating timestamp preview pill!
     Item {
         anchors.left: parent.left
         anchors.right: parent.right
@@ -519,7 +570,7 @@ Rectangle {
         anchors.leftMargin: Math.round(root.width * 0.10)
         anchors.rightMargin: Math.round(root.width * 0.10)
         height: 26
-        z: 10
+        z: 15
 
         RowLayout {
             anchors.fill: parent
@@ -529,7 +580,8 @@ Rectangle {
                 Layout.preferredWidth: 38
                 horizontalAlignment: Text.AlignRight
                 text: appController.formatTime(root.draggingSeek ? root.dragSeekMs : appController.positionMs)
-                color: "#8E8E93"
+                color: root.themeSpec ? root.themeSpec.textSecondary : "#8E8E93"
+                font.family: Theme.fontFamily
                 font.pixelSize: 11
                 font.features: ({ "tnum": 1 })
             }
@@ -537,22 +589,67 @@ Rectangle {
             Item {
                 id: seekBar
                 Layout.fillWidth: true
-                height: 20
+                height: 22
 
+                readonly property bool seekActive: (seekMouse.containsMouse || root.draggingSeek) && appController.durationMs > 0
+                property real hoverRatio: 0.0
                 property real progressRatio: {
                     if (appController.durationMs <= 0) return 0
                     var cur = root.draggingSeek ? root.dragSeekMs : appController.positionMs
                     return Math.max(0, Math.min(1, cur / appController.durationMs))
                 }
+                readonly property real previewRatio: root.draggingSeek ? progressRatio : hoverRatio
+                readonly property real previewMs: previewRatio * appController.durationMs
 
+                // Floating timestamp preview pill following mouse X over the progress rail
+                Rectangle {
+                    id: timePreviewPill
+                    z: 40
+                    y: -25
+                    width: previewTxt.implicitWidth + 14
+                    height: 20
+                    radius: 6
+                    x: Math.max(0, Math.min(seekBar.width - width, Math.round(seekBar.width * seekBar.previewRatio - width * 0.5)))
+                    color: root.themeSpec ? root.themeSpec.surfaceRaised : "#F624262E"
+                    border.width: 1
+                    border.color: root.themeSpec ? root.themeSpec.borderHighlight : "#2CFFFFFF"
+                    opacity: seekBar.seekActive ? 1.0 : 0.0
+                    scale: seekBar.seekActive ? 1.0 : 0.90
+                    visible: opacity > 0.01
+                    Behavior on opacity { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+                    Behavior on scale { NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
+
+                    Text {
+                        id: previewTxt
+                        anchors.centerIn: parent
+                        text: appController.formatTime(Math.round(seekBar.previewMs))
+                        color: root.themeSpec ? root.themeSpec.textPrimary : "#F5F5F7"
+                        font.family: Theme.fontFamily
+                        font.pixelSize: 10
+                        font.weight: Font.Medium
+                        font.features: ({ "tnum": 1 })
+                    }
+                }
+
+                // Progress rail track
                 Rectangle {
                     anchors.verticalCenter: parent.verticalCenter
                     width: parent.width
-                    height: seekMouse.containsMouse || root.draggingSeek ? 5 : 3
+                    height: seekBar.seekActive ? 5 : 3
                     radius: height / 2
-                    color: "#22FFFFFF"
+                    color: root.lightSurface ? "#1A191A1E" : "#22FFFFFF"
                     Behavior on height { NumberAnimation { duration: 120 } }
 
+                    // Subtle hover ghost fill up to pointer X
+                    Rectangle {
+                        visible: seekMouse.containsMouse && !root.draggingSeek && appController.durationMs > 0
+                        width: parent.width * seekBar.hoverRatio
+                        height: parent.height
+                        radius: parent.radius
+                        color: root.lightSurface ? "#1A191A1E" : "#1CFFFFFF"
+                    }
+
+                    // Active playback fill
                     Rectangle {
                         width: parent.width * seekBar.progressRatio
                         height: parent.height
@@ -562,19 +659,42 @@ Rectangle {
                     }
                 }
 
+                // Crisp 10px hover/drag scrub thumb
+                Rectangle {
+                    anchors.verticalCenter: parent.verticalCenter
+                    x: Math.max(-5, Math.min(seekBar.width - 5, Math.round(seekBar.width * seekBar.progressRatio - 5)))
+                    width: 10
+                    height: 10
+                    radius: 5
+                    color: root.lightSurface ? root.themeSpec.accent : "#FFFFFF"
+                    border.width: 1.5
+                    border.color: root.lightSurface ? "#FFFFFF" : root.dockColor
+                    opacity: seekBar.seekActive ? 1.0 : 0.0
+                    scale: root.draggingSeek ? 1.18 : (seekBar.seekActive ? 1.0 : 0.4)
+                    visible: opacity > 0.01
+                    Behavior on opacity { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+                    Behavior on scale { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+                }
+
                 MouseArea {
                     id: seekMouse
                     anchors.fill: parent
                     hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
+                    cursorShape: appController.durationMs > 0 ? Qt.PointingHandCursor : Qt.ArrowCursor
                     onPressed: function(mouse) {
                         if (appController.durationMs <= 0) return
+                        var ratio = Math.max(0, Math.min(1, mouse.x / Math.max(1, width)))
+                        seekBar.hoverRatio = ratio
                         root.draggingSeek = true
-                        root.dragSeekMs = Math.max(0, Math.min(1, mouse.x / width)) * appController.durationMs
+                        root.dragSeekMs = ratio * appController.durationMs
                     }
                     onPositionChanged: function(mouse) {
-                        if (!root.draggingSeek || appController.durationMs <= 0) return
-                        root.dragSeekMs = Math.max(0, Math.min(1, mouse.x / width)) * appController.durationMs
+                        if (appController.durationMs <= 0) return
+                        var ratio = Math.max(0, Math.min(1, mouse.x / Math.max(1, width)))
+                        seekBar.hoverRatio = ratio
+                        if (root.draggingSeek) {
+                            root.dragSeekMs = ratio * appController.durationMs
+                        }
                     }
                     onReleased: {
                         if (root.draggingSeek) {
@@ -588,7 +708,8 @@ Rectangle {
             Text {
                 Layout.preferredWidth: 38
                 text: appController.formatTime(appController.durationMs)
-                color: "#8E8E93"
+                color: root.themeSpec ? root.themeSpec.textSecondary : "#8E8E93"
+                font.family: Theme.fontFamily
                 font.pixelSize: 11
                 font.features: ({ "tnum": 1 })
             }

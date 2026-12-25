@@ -27,6 +27,15 @@ class LyricModel : public QAbstractListModel {
     Q_PROPERTY(int offsetMs READ offsetMs NOTIFY offsetChanged)
     Q_PROPERTY(QString sourceLabel READ sourceLabel NOTIFY documentChanged)
 
+    // Chinese display script mode: "original" | "simplified" | "traditional"
+    Q_PROPERTY(QString chineseMode READ chineseMode WRITE setChineseMode NOTIFY chineseModeChanged)
+
+    // Manual multi-source candidate search state & results
+    Q_PROPERTY(bool isSearching READ isSearchingCandidates NOTIFY candidatesChanged)
+    Q_PROPERTY(bool isSearchingCandidates READ isSearchingCandidates NOTIFY candidatesChanged)
+    Q_PROPERTY(QString candidateStatusText READ candidateStatusText NOTIFY candidatesChanged)
+    Q_PROPERTY(QVariantList candidateResults READ candidateResults NOTIFY candidatesChanged)
+
     // Fast pre-bound active & next line properties for DesktopLyricWindow (O(1), zero JS lookup)
     Q_PROPERTY(QString activeLineText READ activeLineText NOTIFY activeLineChanged)
     Q_PROPERTY(QString activeLineTranslation READ activeLineTranslation NOTIFY activeLineChanged)
@@ -61,6 +70,19 @@ public:
     void setUserOffsetMs(int offsetMs);
     void updatePlaybackPosition(qint64 rawPositionMs);
 
+    QString chineseMode() const { return m_chineseMode; }
+    void setChineseMode(const QString& mode);
+
+    bool isSearchingCandidates() const { return m_isSearchingCandidates; }
+    QString candidateStatusText() const { return m_candidateStatusText; }
+    QVariantList candidateResults() const { return m_candidateResults; }
+
+    void setCandidateSearching(bool searching, const QString& statusText = {});
+    void setCandidateResults(const QVector<lyrics::LyricCandidate>& candidates,
+                             const QString& statusText = {});
+    void clearCandidates();
+    lyrics::LyricCandidate candidateAt(int index) const;
+
     int activeLineIndex() const { return m_activeLineIndex; }
     qint64 currentPositionMs() const { return m_effectivePositionMs; }
     double activeLineProgress() const { return m_activeLineProgress; }
@@ -74,6 +96,7 @@ public:
     bool isInstrumental() const { return m_doc.isInstrumental; }
     int offsetMs() const { return m_userOffsetMs; }
     QString sourceLabel() const;
+    QString sourcePath() const { return m_doc.sourcePath; }
 
     QString activeLineText() const;
     QString activeLineTranslation() const;
@@ -92,13 +115,26 @@ signals:
     void activeLineChanged();
     void playbackTickChanged();
     void offsetChanged();
+    void chineseModeChanged();
+    void candidatesChanged();
 
 private:
     int findLineIndexForPosition(qint64 effectiveMs) const;
     double computeLineProgress(int idx, qint64 effectiveMs) const;
+    QString applyChineseMode(const QString& text) const;
+    void rebuildDisplayCache();
 
     lyrics::LyricDocument m_doc;
+    QVector<QString> m_displayTexts;
+    QVector<QString> m_displayTranslations;
     QVector<QVariantList> m_cachedWordLists;
+
+    QString m_chineseMode = QStringLiteral("original");
+
+    bool m_isSearchingCandidates = false;
+    QString m_candidateStatusText;
+    QVector<lyrics::LyricCandidate> m_candidates;
+    QVariantList m_candidateResults;
 
     bool m_isLoading = false;
     int m_userOffsetMs = 0;

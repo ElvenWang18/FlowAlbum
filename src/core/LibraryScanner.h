@@ -23,6 +23,12 @@ public:
     void scanFolderAsync(const QString& rootFolder);
     bool isScanning() const { return m_scanning.load(); }
 
+    // Detect multi-disc subfolder names ("CD1", "Disc 2", "Disk 01", etc.) and resolve parent album folder.
+    static bool detectDiscSubfolder(const QString& folderPath,
+                                    const QString& rootFolder,
+                                    QString& outParentFolder,
+                                    int& outDiscNumber);
+
 signals:
     void scanStarted(const QString& folder);
     void scanProgress(int scannedFiles, const QString& currentAlbum);

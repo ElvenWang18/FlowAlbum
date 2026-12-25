@@ -28,6 +28,8 @@ struct AlbumInfo {
     int trackCount = 0;
     std::int64_t totalDurationMs = 0;
     std::int64_t addedAt = 0;
+    bool userEdited = false;
+    int coverRev = 0;
 };
 
 struct TrackInfo {
@@ -44,7 +46,26 @@ struct TrackInfo {
     QString codec;
     bool isLoved = false;
     int lyricOffsetMs = 0;
+    std::int64_t cueStartMs = 0;
+    std::int64_t cueEndMs = 0;
+    QString cueSheetPath;
+    std::int64_t fileMtime = 0;
+    QString lyricOverridePath;
 };
+
+// Strip virtual CUE track suffix ("|cue:NN") to obtain the real underlying audio file path on disk.
+inline QString realAudioFilePath(const QString& storedPath) {
+    const qsizetype idx = storedPath.indexOf(QStringLiteral("|cue:"));
+    return (idx >= 0) ? storedPath.left(idx) : storedPath;
+}
+
+inline QString stripCueTrackSuffix(const QString& storedPath) {
+    return realAudioFilePath(storedPath);
+}
+
+inline QString makeCueTrackFilePath(const QString& audioPath, int trackNumber) {
+    return QStringLiteral("%1|cue:%2").arg(audioPath).arg(trackNumber, 2, 10, QLatin1Char('0'));
+}
 
 struct BookletImage {
     QString filePath;
@@ -71,6 +92,9 @@ struct UiPreferences {
     QString albumViewMode = QStringLiteral("shelf");
     QString detailTrackLayout = QStringLiteral("arc");
     QString themeId = QStringLiteral("classic");
+    bool lyricBlurEnabled = true;
+    bool writeTagsToFiles = true;
+    QString lyricChineseMode = QStringLiteral("original");
 };
 
 enum class AlbumSortMode {

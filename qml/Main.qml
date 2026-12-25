@@ -15,6 +15,7 @@ Window {
     visible: true
     title: "FlowAlbum"
     readonly property var activeTheme: Theme.spec(appController.themeId)
+    readonly property bool lightSurface: Boolean(activeTheme && activeTheme.isLight)
     color: activeTheme.bgCanvas
     Behavior on color { ColorAnimation { duration: 420; easing.type: Easing.InOutQuad } }
     flags: Qt.Window | Qt.FramelessWindowHint
@@ -51,9 +52,12 @@ Window {
         }
         nowPlayingOpen = false
     }
+
     property bool eqPanelOpen: false
     property bool outputPanelOpen: false
     property bool cdEditorOpen: false
+    property bool localEditorOpen: false
+    property bool batchScraperOpen: false
     property bool pendingRipAfterFolderPick: false
 
     // Spatial Hero transition state between Home Cabinet and Album Detail View
@@ -109,10 +113,15 @@ Window {
         detailShown = appController.hasSelectedAlbum
     }
 
+    function openLocalMetadataEditor(albumId) {
+        if (albumId <= 0) return
+        albumMetadataEditor.openForAlbum(albumId)
+        localEditorOpen = true
+    }
+
     function closeDetailWithHero() {
         if (!detailShown && !appController.hasSelectedAlbum) return
         // Re-query the album's live resting shelf slot so the returning case ALWAYS lands accurately
-        // even if the window was resized while browsing the album!
         var liveRect = homeCabinet.lookupHeroRectInCabinet(
                            appController.isViewingPhysicalCd ? -9000 : appController.selectedAlbumId,
                            appController.isViewingPhysicalCd
@@ -209,7 +218,7 @@ Window {
         property var meltedButton: null
     }
 
-    // Main keyboard shortcut scope (automatically yields while typing in search input)
+    // Main keyboard shortcut scope (automatically yields while typing in search or editor modals)
     Item {
         id: shortcutHost
         anchors.fill: parent
@@ -227,6 +236,24 @@ Window {
             }
 
             if (bookletLightbox.opened) {
+                return
+            }
+
+            if (mainWindow.localEditorOpen) {
+                if (event.key === Qt.Key_Escape) {
+                    mainWindow.localEditorOpen = false
+                    shortcutHost.forceActiveFocus()
+                    event.accepted = true
+                }
+                return
+            }
+
+            if (mainWindow.batchScraperOpen) {
+                if (event.key === Qt.Key_Escape) {
+                    mainWindow.batchScraperOpen = false
+                    shortcutHost.forceActiveFocus()
+                    event.accepted = true
+                }
                 return
             }
 
@@ -292,7 +319,7 @@ Window {
             spacing: 0
 
             // =================================================================
-            // ULTRA-CLEAN FRAMELESS TITLEBAR (100% CreamButton SVG Icons)
+            // ULTRA-CLEAN FRAMELESS TITLEBAR (100% CreamButton 2.0 + Theme Tokens)
             // =================================================================
             Rectangle {
                 id: titleBar
@@ -328,6 +355,7 @@ Window {
                         visible: mainWindow.detailShown
                         Layout.alignment: Qt.AlignTop
                         Layout.topMargin: 10
+                        themeSpec: mainWindow.activeTheme
                         iconName: "chevron-left"
                         label: "返回专辑柜"
                         iconSize: 16
@@ -349,7 +377,8 @@ Window {
                     Text {
                         visible: !mainWindow.detailShown
                         text: "FlowAlbum"
-                        color: "#F5F5F7"
+                        color: mainWindow.activeTheme.textPrimary
+                        font.family: Theme.fontFamily
                         font.pixelSize: 15
                         font.weight: Font.Bold
                         font.letterSpacing: 0.3
@@ -358,7 +387,8 @@ Window {
                     Text {
                         visible: !mainWindow.detailShown && albumModel.count > 0 && mainWindow.width >= 430
                         text: albumModel.count
-                        color: "#6C6C74"
+                        color: mainWindow.activeTheme.textMuted
+                        font.family: Theme.fontFamily
                         font.pixelSize: 12
                         font.features: ({ "tnum": 1 })
                     }
@@ -370,12 +400,13 @@ Window {
                     Text {
                         visible: appController.isScanning && mainWindow.width >= 680
                         text: appController.scanStatusText
-                        color: "#8E8E93"
+                        color: mainWindow.activeTheme.textSecondary
+                        font.family: Theme.fontFamily
                         font.pixelSize: 11
                         rightPadding: 6
                     }
 
-                    // Pure Icon CreamButton Toolbar (top-locked at y = 10, melts smoothly downward on 1.5s hover)
+                    // Pure Icon CreamButton 2.0 Toolbar (fixed slots, zero horizontal shoving)
                     Row {
                         Layout.alignment: Qt.AlignTop
                         Layout.topMargin: 10
@@ -385,6 +416,7 @@ Window {
                         // View Mode: 3D CD Spine Shelf
                         CreamButton {
                             visible: !mainWindow.detailShown
+                            themeSpec: mainWindow.activeTheme
                             iconName: "shelf"
                             label: "书脊书架"
                             iconSize: 15
@@ -396,6 +428,7 @@ Window {
                         // View Mode: Flat Cover Grid
                         CreamButton {
                             visible: !mainWindow.detailShown
+                            themeSpec: mainWindow.activeTheme
                             iconName: "grid"
                             label: "平面封面"
                             iconSize: 15
@@ -407,12 +440,13 @@ Window {
                         // Favorites filter toggle
                         CreamButton {
                             visible: !mainWindow.detailShown
+                            themeSpec: mainWindow.activeTheme
                             iconName: albumModel.favoritesOnly ? "star-filled" : "star-outline"
                             label: "仅看偏爱"
                             iconSize: 15
                             active: albumModel.favoritesOnly
-                            iconColor: albumModel.favoritesOnly ? "#F5C451" : "#B8B8C0"
-                            activeIconColor: albumModel.favoritesOnly ? "#F5C451" : "#FFFFFF"
+                            iconColor: albumModel.favoritesOnly ? "#F5C451" : mainWindow.activeTheme.iconDefault
+                            activeIconColor: albumModel.favoritesOnly ? "#F5C451" : mainWindow.activeTheme.iconActive
                             hasBadgeDot: albumModel.favoritesOnly
                             badgeColor: "#F5C451"
                             groupState: titleCreamGroup
@@ -423,12 +457,13 @@ Window {
                         CreamButton {
                             id: sortBtn
                             visible: !mainWindow.detailShown
+                            themeSpec: mainWindow.activeTheme
                             iconName: "sort"
                             label: "排序方式"
                             iconSize: 15
                             active: sortPopup.visible
                             hasBadgeDot: albumModel.sortMode !== 0
-                            badgeColor: "#8CC4FF"
+                            badgeColor: mainWindow.activeTheme.accentSoft
                             groupState: titleCreamGroup
                             onClicked: sortPopup.visible ? sortPopup.close() : sortPopup.open()
 
@@ -436,15 +471,25 @@ Window {
                                 id: sortPopup
                                 x: Math.round((parent.width - width) / 2)
                                 y: parent.height + 6
-                                width: 156
+                                width: 162
                                 padding: 6
                                 closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
 
+                                enter: Transition {
+                                    ParallelAnimation {
+                                        NumberAnimation { property: "opacity"; from: 0.0; to: 1.0; duration: 180; easing.type: Easing.OutCubic }
+                                        NumberAnimation { property: "y"; from: sortBtn.height - 2; to: sortBtn.height + 6; duration: 220; easing.type: Easing.OutQuint }
+                                    }
+                                }
+                                exit: Transition {
+                                    NumberAnimation { property: "opacity"; from: 1.0; to: 0.0; duration: 120; easing.type: Easing.InCubic }
+                                }
+
                                 background: Rectangle {
                                     radius: 10
-                                    color: "#F61C1C21"
+                                    color: mainWindow.activeTheme.surfacePanel
                                     border.width: 1
-                                    border.color: "#26FFFFFF"
+                                    border.color: mainWindow.activeTheme.borderHighlight
                                 }
 
                                 contentItem: ColumnLayout {
@@ -454,12 +499,13 @@ Window {
                                         Rectangle {
                                             required property int index
                                             required property string modelData
+                                            readonly property bool selected: albumModel.sortMode === index
                                             Layout.fillWidth: true
                                             height: 30
                                             radius: 6
-                                            color: albumModel.sortMode === index
-                                                   ? "#22FFFFFF"
-                                                   : (sortItemM.containsMouse ? "#14FFFFFF" : "transparent")
+                                            color: selected
+                                                   ? (mainWindow.lightSurface ? "#18191A1E" : "#22FFFFFF")
+                                                   : (sortItemM.containsMouse ? mainWindow.activeTheme.surfaceHover : "transparent")
 
                                             Row {
                                                 anchors.verticalCenter: parent.verticalCenter
@@ -469,14 +515,16 @@ Window {
                                                 Rectangle {
                                                     anchors.verticalCenter: parent.verticalCenter
                                                     width: 5; height: 5; radius: 2.5
-                                                    color: "#8CC4FF"
-                                                    opacity: albumModel.sortMode === index ? 1.0 : 0.0
+                                                    color: mainWindow.activeTheme.accentSoft
+                                                    opacity: selected ? 1.0 : 0.0
                                                 }
                                                 Text {
                                                     anchors.verticalCenter: parent.verticalCenter
                                                     text: modelData
-                                                    color: albumModel.sortMode === index ? "#FFFFFF" : "#C8C8CE"
+                                                    color: selected ? mainWindow.activeTheme.textPrimary : mainWindow.activeTheme.textSecondary
+                                                    font.family: Theme.fontFamily
                                                     font.pixelSize: 12
+                                                    font.weight: selected ? Font.DemiBold : Font.Normal
                                                 }
                                             }
 
@@ -494,12 +542,13 @@ Window {
                         CreamButton {
                             id: artistBtn
                             visible: !mainWindow.detailShown && albumModel.artists.length > 0
+                            themeSpec: mainWindow.activeTheme
                             iconName: "filter"
                             label: "按歌手筛选"
                             iconSize: 15
                             active: artistPopup.visible || albumModel.artistFilter !== ""
                             hasBadgeDot: albumModel.artistFilter !== ""
-                            badgeColor: "#8CC4FF"
+                            badgeColor: mainWindow.activeTheme.accentSoft
                             groupState: titleCreamGroup
                             onClicked: artistPopup.visible ? artistPopup.close() : artistPopup.open()
 
@@ -507,15 +556,25 @@ Window {
                                 id: artistPopup
                                 x: Math.max(-160, Math.round((parent.width - width) / 2))
                                 y: parent.height + 6
-                                width: 186
+                                width: 192
                                 padding: 6
                                 closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
 
+                                enter: Transition {
+                                    ParallelAnimation {
+                                        NumberAnimation { property: "opacity"; from: 0.0; to: 1.0; duration: 180; easing.type: Easing.OutCubic }
+                                        NumberAnimation { property: "y"; from: artistBtn.height - 2; to: artistBtn.height + 6; duration: 220; easing.type: Easing.OutQuint }
+                                    }
+                                }
+                                exit: Transition {
+                                    NumberAnimation { property: "opacity"; from: 1.0; to: 0.0; duration: 120; easing.type: Easing.InCubic }
+                                }
+
                                 background: Rectangle {
                                     radius: 10
-                                    color: "#F61C1C21"
+                                    color: mainWindow.activeTheme.surfacePanel
                                     border.width: 1
-                                    border.color: "#26FFFFFF"
+                                    border.color: mainWindow.activeTheme.borderHighlight
                                 }
 
                                 contentItem: ListView {
@@ -531,14 +590,18 @@ Window {
                                         width: ListView.view.width
                                         height: 28
                                         radius: 6
-                                        color: selected ? "#22FFFFFF" : (artItemM.containsMouse ? "#14FFFFFF" : "transparent")
+                                        color: selected
+                                               ? (mainWindow.lightSurface ? "#18191A1E" : "#22FFFFFF")
+                                               : (artItemM.containsMouse ? mainWindow.activeTheme.surfaceHover : "transparent")
                                         Text {
                                             anchors.verticalCenter: parent.verticalCenter
                                             anchors.left: parent.left; anchors.leftMargin: 10
                                             anchors.right: parent.right; anchors.rightMargin: 8
                                             text: modelData
-                                            color: selected ? "#FFFFFF" : "#C8C8CE"
+                                            color: selected ? mainWindow.activeTheme.textPrimary : mainWindow.activeTheme.textSecondary
+                                            font.family: Theme.fontFamily
                                             font.pixelSize: 12
+                                            font.weight: selected ? Font.DemiBold : Font.Normal
                                             elide: Text.ElideRight
                                         }
                                         MouseArea {
@@ -556,12 +619,13 @@ Window {
                         // Search toggle
                         CreamButton {
                             visible: !mainWindow.detailShown
+                            themeSpec: mainWindow.activeTheme
                             iconName: "search"
                             label: "搜索专辑"
                             iconSize: 15
                             active: mainWindow.searchBarOpen || albumModel.searchQuery !== ""
                             hasBadgeDot: albumModel.searchQuery !== ""
-                            badgeColor: "#8CC4FF"
+                            badgeColor: mainWindow.activeTheme.accentSoft
                             groupState: titleCreamGroup
                             onClicked: {
                                 mainWindow.searchBarOpen = !mainWindow.searchBarOpen
@@ -569,8 +633,25 @@ Window {
                             }
                         }
 
+                        // Batch Library Metadata & HD Cover Scraper
+                        CreamButton {
+                            visible: !mainWindow.detailShown && albumModel.count > 0
+                            themeSpec: mainWindow.activeTheme
+                            iconName: "edit-tag"
+                            label: "批量补全"
+                            iconSize: 15
+                            active: mainWindow.batchScraperOpen || libraryMetaController.isBatchScraping
+                            hasBadgeDot: libraryMetaController.isBatchScraping
+                            badgeColor: mainWindow.activeTheme.accentSoft
+                            groupState: titleCreamGroup
+                            onClicked: {
+                                mainWindow.batchScraperOpen = true
+                            }
+                        }
+
                         // Import local album folder
                         CreamButton {
+                            themeSpec: mainWindow.activeTheme
                             iconName: "folder-plus"
                             label: "导入目录"
                             iconSize: 15
@@ -578,9 +659,10 @@ Window {
                             onClicked: folderDialog.open()
                         }
 
-                        // Theme palette switcher (Classic / Christmas / Halloween / Sakura / Ocean)
+                        // 7-Theme Palette Switcher (Anodized / Walnut / Light Gallery / Christmas / Halloween / Sakura / Ocean)
                         CreamButton {
                             id: themeBtn
+                            themeSpec: mainWindow.activeTheme
                             iconName: "palette"
                             label: "主题风格"
                             iconSize: 15
@@ -592,17 +674,27 @@ Window {
 
                             Popup {
                                 id: themePopup
-                                x: Math.max(-180, Math.round((parent.width - width) / 2))
+                                x: Math.max(-188, Math.round((parent.width - width) / 2))
                                 y: parent.height + 6
-                                width: 196
+                                width: 214
                                 padding: 6
                                 closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
 
+                                enter: Transition {
+                                    ParallelAnimation {
+                                        NumberAnimation { property: "opacity"; from: 0.0; to: 1.0; duration: 180; easing.type: Easing.OutCubic }
+                                        NumberAnimation { property: "y"; from: themeBtn.height - 2; to: themeBtn.height + 6; duration: 220; easing.type: Easing.OutQuint }
+                                    }
+                                }
+                                exit: Transition {
+                                    NumberAnimation { property: "opacity"; from: 1.0; to: 0.0; duration: 120; easing.type: Easing.InCubic }
+                                }
+
                                 background: Rectangle {
                                     radius: 11
-                                    color: "#F61C1C21"
+                                    color: mainWindow.activeTheme.surfacePanel
                                     border.width: 1
-                                    border.color: "#28FFFFFF"
+                                    border.color: mainWindow.activeTheme.borderHighlight
                                 }
 
                                 contentItem: Column {
@@ -615,7 +707,9 @@ Window {
                                             width: themePopup.width - 12
                                             height: 34
                                             radius: 7
-                                            color: selected ? "#24FFFFFF" : (thItemM.containsMouse ? "#14FFFFFF" : "transparent")
+                                            color: selected
+                                                   ? (mainWindow.lightSurface ? "#18191A1E" : "#24FFFFFF")
+                                                   : (thItemM.containsMouse ? mainWindow.activeTheme.surfaceHover : "transparent")
 
                                             RowLayout {
                                                 anchors.fill: parent
@@ -629,7 +723,8 @@ Window {
                                                     Rectangle {
                                                         width: 12; height: 12; radius: 6
                                                         color: modelData.bgCanvas
-                                                        border.width: 1; border.color: "#55FFFFFF"
+                                                        border.width: 1
+                                                        border.color: modelData.isLight ? "#44191A1E" : "#55FFFFFF"
                                                     }
                                                     Rectangle {
                                                         width: 12; height: 12; radius: 6
@@ -641,14 +736,16 @@ Window {
                                                 Text {
                                                     Layout.fillWidth: true
                                                     text: modelData.name
-                                                    color: selected ? "#FFFFFF" : "#D4D4DC"
+                                                    color: selected ? mainWindow.activeTheme.textPrimary : mainWindow.activeTheme.textSecondary
+                                                    font.family: Theme.fontFamily
                                                     font.pixelSize: 12
                                                     font.weight: selected ? Font.DemiBold : Font.Normal
                                                 }
 
                                                 Text {
                                                     text: modelData.tag
-                                                    color: selected ? modelData.accent : "#6E6E78"
+                                                    color: selected ? mainWindow.activeTheme.accentSoft : mainWindow.activeTheme.textMuted
+                                                    font.family: Theme.fontFamily
                                                     font.pixelSize: 10
                                                 }
                                             }
@@ -674,7 +771,7 @@ Window {
                     Rectangle {
                         width: 1
                         height: 16
-                        color: "#18FFFFFF"
+                        color: mainWindow.activeTheme.borderSubtle
                     }
 
                     // Frameless Window Controls (Min / Max-Restore / Close)
@@ -683,19 +780,19 @@ Window {
 
                         Rectangle {
                             width: 30; height: 30; radius: 7
-                            color: minM.containsMouse ? "#1EFFFFFF" : "transparent"
-                            SvgIcon { anchors.centerIn: parent; name: "win-min"; size: 14; color: "#C8C8CE" }
+                            color: minM.containsMouse ? mainWindow.activeTheme.surfaceHover : "transparent"
+                            SvgIcon { anchors.centerIn: parent; name: "win-min"; size: 14; color: mainWindow.activeTheme.iconDefault }
                             MouseArea { id: minM; anchors.fill: parent; hoverEnabled: true; onClicked: mainWindow.showMinimized() }
                         }
 
                         Rectangle {
                             width: 30; height: 30; radius: 7
-                            color: maxM.containsMouse ? "#1EFFFFFF" : "transparent"
+                            color: maxM.containsMouse ? mainWindow.activeTheme.surfaceHover : "transparent"
                             SvgIcon {
                                 anchors.centerIn: parent
                                 name: mainWindow.isMaximized ? "win-restore" : "win-max"
                                 size: 13
-                                color: "#C8C8CE"
+                                color: mainWindow.activeTheme.iconDefault
                             }
                             MouseArea { id: maxM; anchors.fill: parent; hoverEnabled: true; onClicked: mainWindow.toggleMaximize() }
                         }
@@ -703,14 +800,19 @@ Window {
                         Rectangle {
                             width: 30; height: 30; radius: 7
                             color: clsM.containsMouse ? "#D93848" : "transparent"
-                            SvgIcon { anchors.centerIn: parent; name: "win-close"; size: 13; color: clsM.containsMouse ? "#FFFFFF" : "#C8C8CE" }
+                            SvgIcon {
+                                anchors.centerIn: parent
+                                name: "win-close"
+                                size: 13
+                                color: clsM.containsMouse ? "#FFFFFF" : mainWindow.activeTheme.iconDefault
+                            }
                             MouseArea { id: clsM; anchors.fill: parent; hoverEnabled: true; onClicked: mainWindow.close() }
                         }
                     }
                 }
             }
 
-            // Sleek Collapsible Search Strip (smooth height + opacity animation)
+            // Sleek Collapsible Search Strip (theme-aware Light & Dark)
             Rectangle {
                 readonly property bool stripOpen: mainWindow.searchBarOpen && !mainWindow.detailShown
                 Layout.fillWidth: true
@@ -725,7 +827,7 @@ Window {
 
                 Rectangle {
                     anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
-                    height: 1; color: "#14FFFFFF"
+                    height: 1; color: mainWindow.activeTheme.borderSubtle
                 }
 
                 RowLayout {
@@ -734,13 +836,15 @@ Window {
                     anchors.rightMargin: 16
                     spacing: 8
 
-                    SvgIcon { name: "search"; size: 14; color: "#76767E" }
+                    SvgIcon { name: "search"; size: 14; color: mainWindow.activeTheme.textMuted }
 
                     TextInput {
                         id: searchStripInput
                         Layout.fillWidth: true
                         verticalAlignment: TextInput.AlignVCenter
-                        color: "#F5F5F7"
+                        color: mainWindow.activeTheme.textPrimary
+                        selectionColor: mainWindow.activeTheme.accentSoft
+                        font.family: Theme.fontFamily
                         font.pixelSize: 13
                         clip: true
                         text: albumModel.searchQuery
@@ -750,7 +854,8 @@ Window {
                             anchors.fill: parent
                             verticalAlignment: TextInput.AlignVCenter
                             text: "搜索专辑、歌手或年份..."
-                            color: "#6C6C72"
+                            color: mainWindow.activeTheme.textMuted
+                            font.family: Theme.fontFamily
                             font.pixelSize: 12
                             visible: searchStripInput.text === ""
                         }
@@ -758,7 +863,7 @@ Window {
 
                     Item {
                         width: 24; height: 24
-                        SvgIcon { anchors.centerIn: parent; name: "win-close"; size: 12; color: "#8E8E93" }
+                        SvgIcon { anchors.centerIn: parent; name: "win-close"; size: 12; color: mainWindow.activeTheme.iconDefault }
                         MouseArea {
                             anchors.fill: parent; cursorShape: Qt.PointingHandCursor
                             onClicked: {
@@ -784,7 +889,7 @@ Window {
                     Behavior on color { ColorAnimation { duration: 420; easing.type: Easing.InOutQuad } }
                 }
 
-                // Empty Library Welcome State (only when both local library and optical drive are empty)
+                // Architectural Empty Library Welcome State (Dark & Light Gallery harmonious)
                 ColumnLayout {
                     anchors.centerIn: parent
                     anchors.verticalCenterOffset: -42
@@ -796,14 +901,15 @@ Window {
                         Layout.alignment: Qt.AlignHCenter
                         name: "shelf"
                         size: 42
-                        color: "#52FFFFFF"
+                        color: mainWindow.lightSurface ? "#40191A1E" : "#52FFFFFF"
                     }
 
                     Text {
                         Layout.fillWidth: true
                         horizontalAlignment: Text.AlignHCenter
                         text: "唱片柜还是空的"
-                        color: "#F2F2F7"
+                        color: mainWindow.activeTheme.textPrimary
+                        font.family: Theme.fontFamily
                         font.pixelSize: 18
                         font.weight: Font.DemiBold
                     }
@@ -811,8 +917,9 @@ Window {
                     Text {
                         Layout.fillWidth: true
                         horizontalAlignment: Text.AlignHCenter
-                        text: "导入本地无损专辑目录，按整张唱片安静聆听"
-                        color: "#8E8E93"
+                        text: "导入本地无损专辑目录，或插入实体 CD 光碟"
+                        color: mainWindow.activeTheme.textSecondary
+                        font.family: Theme.fontFamily
                         font.pixelSize: 12
                         wrapMode: Text.Wrap
                     }
@@ -823,16 +930,25 @@ Window {
                         width: 156
                         height: 38
                         radius: 8
-                        color: emptyImportMouse.containsMouse ? "#FFFFFF" : "#EBEBF0"
+                        color: mainWindow.lightSurface
+                               ? (emptyImportMouse.containsMouse ? "#1F4466" : mainWindow.activeTheme.accent)
+                               : (emptyImportMouse.containsMouse ? "#FFFFFF" : "#EBEBF0")
+                        Behavior on color { ColorAnimation { duration: 140 } }
 
                         Row {
                             anchors.centerIn: parent
                             spacing: 7
-                            SvgIcon { anchors.verticalCenter: parent.verticalCenter; name: "folder-plus"; size: 15; color: "#141416" }
+                            SvgIcon {
+                                anchors.verticalCenter: parent.verticalCenter
+                                name: "folder-plus"
+                                size: 15
+                                color: mainWindow.lightSurface ? "#FFFFFF" : "#141416"
+                            }
                             Text {
                                 anchors.verticalCenter: parent.verticalCenter
                                 text: "导入音乐目录"
-                                color: "#141416"
+                                color: mainWindow.lightSurface ? "#FFFFFF" : "#141416"
+                                font.family: Theme.fontFamily
                                 font.pixelSize: 13
                                 font.weight: Font.DemiBold
                             }
@@ -848,7 +964,7 @@ Window {
                     }
                 }
 
-                // Subtle Holiday & Seasonal Atmosphere (non-interactive backdrop layer)
+                // Cinema-Grade Optical Seasonal Atmosphere (non-interactive backdrop layer)
                 ThemeAtmosphere {
                     anchors.fill: parent
                     z: 1
@@ -857,24 +973,23 @@ Window {
                 }
 
                 // Grouped 3D Physical CD Spine Bookshelf <-> Apple Music Flat Cover Grid
-                // Recedes softly into cinematic depth as a jewel case is lifted off the rack
+                // Recedes softly into cinematic depth without topMargin drift during Hero return!
                 AlbumShelfView {
                     id: homeCabinet
                     anchors.fill: parent
-                    anchors.topMargin: mainWindow.detailShown ? 10 : 0
                     z: 2
                     visible: (opacity > 0.01) && (albumModel.count > 0 || cdController.hasDisc)
                     enabled: !mainWindow.detailShown
                     opacity: mainWindow.detailShown ? 0.0 : 1.0
-                    scale: mainWindow.detailShown ? 0.935 : 1.0
+                    scale: mainWindow.detailShown ? 0.94 : 1.0
                     Behavior on opacity { NumberAnimation { duration: 300; easing.type: Easing.OutCubic } }
                     Behavior on scale { NumberAnimation { duration: 380; easing.type: Easing.OutCubic } }
-                    Behavior on anchors.topMargin { NumberAnimation { duration: 360; easing.type: Easing.OutCubic } }
+                    themeSpec: mainWindow.activeTheme
                     viewMode: appController.albumViewMode
                     groups: albumModel.groupedAlbums
                     shelfPlankColor: mainWindow.activeTheme.shelfPlank
-                    heroHiddenAlbumId: (mainWindow.detailShown || albumDetailView.enterProgress > 0.18) ? mainWindow.heroActiveAlbumId : -1
-                    heroHiddenPhysicalCd: (mainWindow.detailShown || albumDetailView.enterProgress > 0.18) && mainWindow.heroActiveIsPhysicalCd
+                    heroHiddenAlbumId: (mainWindow.detailShown || albumDetailView.enterProgress > 0.03) ? mainWindow.heroActiveAlbumId : -1
+                    heroHiddenPhysicalCd: (mainWindow.detailShown || albumDetailView.enterProgress > 0.03) && mainWindow.heroActiveIsPhysicalCd
                     onAlbumOpened: function(id, rect) { mainWindow.openAlbumWithHero(id, rect) }
                     onAlbumPlayRequested: function(id) { appController.playAlbumFromStart(id) }
                     onAlbumFavoriteToggled: function(id) { appController.toggleAlbumFavorite(id) }
@@ -883,11 +998,12 @@ Window {
                     onPhysicalCdEditRequested: mainWindow.cdEditorOpen = true
                 }
 
-                // Responsive Unified Album & Physical CD Detail View (Hero Spatial Transition + Resize Morph)
+                // Responsive Unified Album & Physical CD Detail View (Zero-Jitter Listening Desk)
                 AlbumDetailView {
                     id: albumDetailView
                     anchors.fill: parent
                     z: 6
+                    themeSpec: mainWindow.activeTheme
                     opened: mainWindow.detailShown
                     canvasColor: mainWindow.activeTheme.bgCanvas
                     heroOriginX: mainWindow.heroOriginX
@@ -897,6 +1013,7 @@ Window {
                     openedFromShelf: mainWindow.heroOpenedFromShelf
                     onBackRequested: mainWindow.closeDetailWithHero()
                     onOpenBookletRequested: bookletLightbox.open(appController.selectedBookletPages, 0)
+                    onEditLocalAlbumRequested: mainWindow.openLocalMetadataEditor(appController.selectedAlbumId)
                     onEditCdMetadataRequested: mainWindow.cdEditorOpen = true
                     onChooseRipFolderRequested: {
                         mainWindow.pendingRipAfterFolderPick = false
@@ -904,13 +1021,14 @@ Window {
                     }
                 }
 
-                // Full-width Seamless Integrated Bottom PlayerBar
+                // Full-width Seamless Integrated Bottom PlayerBar (upward CreamButton 2.0 + hover scrub thumb)
                 PlayerBar {
                     id: playerBar
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.bottom: parent.bottom
                     z: 20
+                    themeSpec: mainWindow.activeTheme
                     dockColor: mainWindow.activeTheme.bgDock
                     accentColor: mainWindow.activeTheme.accent
                     separatorColor: mainWindow.activeTheme.borderSubtle
@@ -940,6 +1058,7 @@ Window {
             id: audioOutputPanel
             anchors.fill: parent
             z: 66
+            themeSpec: mainWindow.activeTheme
             opened: mainWindow.outputPanelOpen
             onCloseRequested: mainWindow.outputPanelOpen = false
             onOpenEqForChannel: function(ch) {
@@ -954,11 +1073,12 @@ Window {
             id: eqPanel
             anchors.fill: parent
             z: 65
+            themeSpec: mainWindow.activeTheme
             opened: mainWindow.eqPanelOpen
             onCloseRequested: mainWindow.eqPanelOpen = false
         }
 
-        // Fullscreen Immersive Lyrics Hall (Shared-Element Hero Cover Zoom from PlayerBar)
+        // Fullscreen Immersive Lyrics Hall (Apple Music V2 Liquid Sweep + Physics Motion)
         NowPlayingOverlay {
             id: nowPlayingOverlay
             anchors.fill: parent
@@ -971,6 +1091,32 @@ Window {
             hasHeroOrigin: mainWindow.npHasHeroOrigin
             onCloseRequested: mainWindow.closeNowPlayingWithHero()
             onOpenBookletRequested: bookletLightbox.open(appController.playingBookletPages, 0)
+        }
+
+        // Local Library Album Metadata & HD Cover Editor Modal (TagLib 2.0 Lossless Write-Back)
+        AlbumMetadataEditor {
+            id: albumMetadataEditor
+            anchors.fill: parent
+            z: 68
+            themeSpec: mainWindow.activeTheme
+            opened: mainWindow.localEditorOpen
+            onCloseRequested: {
+                mainWindow.localEditorOpen = false
+                shortcutHost.forceActiveFocus()
+            }
+        }
+
+        // One-Click Batch Library Metadata & HD Cover Scraper Overlay
+        BatchScraperOverlay {
+            id: batchScraperOverlay
+            anchors.fill: parent
+            z: 68
+            themeSpec: mainWindow.activeTheme
+            opened: mainWindow.batchScraperOpen
+            onCloseRequested: {
+                mainWindow.batchScraperOpen = false
+                shortcutHost.forceActiveFocus()
+            }
         }
 
         // Physical CD Release Edition & Manual Tag / Cover Editor Overlay

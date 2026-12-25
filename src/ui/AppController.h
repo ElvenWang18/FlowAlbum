@@ -8,6 +8,7 @@
 #include "ui/AudioOutputController.h"
 #include "ui/CdController.h"
 #include "ui/EqController.h"
+#include "ui/LibraryMetadataController.h"
 #include "ui/LyricModel.h"
 #include "ui/TrackListModel.h"
 #include "ui/WindowHelper.h"
@@ -33,6 +34,7 @@ class AppController : public QObject {
     Q_PROPERTY(EqController* eqController READ eqController CONSTANT)
     Q_PROPERTY(AudioOutputController* audioOutputController READ audioOutputController CONSTANT)
     Q_PROPERTY(CdController* cdController READ cdController CONSTANT)
+    Q_PROPERTY(LibraryMetadataController* libraryMetaController READ libraryMetaController CONSTANT)
     Q_PROPERTY(WindowHelper* windowHelper READ windowHelper CONSTANT)
 
     // Library & scan state
@@ -105,6 +107,9 @@ class AppController : public QObject {
     Q_PROPERTY(QString albumViewMode READ albumViewMode WRITE setAlbumViewMode NOTIFY uiPreferencesChanged)
     Q_PROPERTY(QString detailTrackLayout READ detailTrackLayout WRITE setDetailTrackLayout NOTIFY uiPreferencesChanged)
     Q_PROPERTY(QString themeId READ themeId WRITE setThemeId NOTIFY uiPreferencesChanged)
+    Q_PROPERTY(bool lyricBlurEnabled READ lyricBlurEnabled WRITE setLyricBlurEnabled NOTIFY uiPreferencesChanged)
+    Q_PROPERTY(bool writeTagsToFiles READ writeTagsToFiles WRITE setWriteTagsToFiles NOTIFY uiPreferencesChanged)
+    Q_PROPERTY(QString lyricChineseMode READ lyricChineseMode WRITE setLyricChineseMode NOTIFY uiPreferencesChanged)
 
 public:
     explicit AppController(QObject* parent = nullptr);
@@ -118,6 +123,7 @@ public:
     EqController* eqController() { return &m_eqController; }
     AudioOutputController* audioOutputController() { return &m_audioOutputController; }
     CdController* cdController() { return &m_cdController; }
+    LibraryMetadataController* libraryMetaController() { return &m_libraryMetaController; }
     WindowHelper* windowHelper() { return &m_windowHelper; }
 
     bool isScanning() const { return m_isScanning; }
@@ -189,6 +195,12 @@ public:
     void setDetailTrackLayout(const QString& layout);
     QString themeId() const { return m_uiPrefs.themeId; }
     void setThemeId(const QString& themeId);
+    bool lyricBlurEnabled() const { return m_uiPrefs.lyricBlurEnabled; }
+    void setLyricBlurEnabled(bool enabled);
+    bool writeTagsToFiles() const { return m_uiPrefs.writeTagsToFiles; }
+    void setWriteTagsToFiles(bool enabled);
+    QString lyricChineseMode() const { return m_uiPrefs.lyricChineseMode; }
+    void setLyricChineseMode(const QString& mode);
 
     Q_INVOKABLE void importFolder(const QUrl& folderUrl);
     Q_INVOKABLE void importFolderPath(const QString& folderPath);
@@ -221,6 +233,9 @@ public:
     Q_INVOKABLE void resetLyricOffset();
     Q_INVOKABLE void refetchLyrics();
     Q_INVOKABLE void importLyricFile(const QUrl& fileUrl);
+    Q_INVOKABLE void searchLyricsOnline(const QString& query);
+    Q_INVOKABLE void selectLyricCandidate(int index);
+    Q_INVOKABLE void exportCurrentLyrics();
 
     Q_INVOKABLE void saveDesktopLyricGeometry(int x, int y, int width);
 
@@ -259,6 +274,7 @@ private:
     EqController m_eqController{m_audioEngine, this};
     AudioOutputController m_audioOutputController{m_audioEngine, this};
     CdController m_cdController{m_audioEngine, this};
+    LibraryMetadataController m_libraryMetaController{this};
     WindowHelper m_windowHelper;
 
     core::AlbumInfo m_selectedAlbum;
@@ -278,6 +294,8 @@ private:
 
     bool m_isScanning = false;
     QString m_scanStatusText;
+    QStringList m_pendingRescanFolders;
+    qint64 m_pendingManualOverrideTrackId = 0;
     qint64 m_positionMs = 0;
     qint64 m_durationMs = 0;
 

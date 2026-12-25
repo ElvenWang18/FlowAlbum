@@ -38,10 +38,10 @@ struct AudioOutputConfig {
 };
 
 // Pull-model gapless audio engine backed by miniaudio (WASAPI on Windows).
-// V0.4 upgrades:
-//  - Pluggable IAudioTrackSource abstraction (built-in FileTrackSource + cdda:// CdTrackSource)
-//  - Strict separation of temporary buffer underrun vs true track EOF (zero false skips on optical seek)
-//  - Lazy Pre-roll armPreload() ~6s before track end for 0ms gapless optical CD transitions
+// V1.0 upgrades:
+//  - Pluggable IAudioTrackSource abstraction (FileTrackSource with CUE windowing + In-process FFmpeg + cdda://)
+//  - Strict separation of temporary buffer underrun vs true track EOF (zero false skips on optical/network seek)
+//  - Real-time safe WASAPI callback (preload/armPreload strictly runs off the audio thread)
 //  - Safe stopAndClearQueue() & sourceHardwareLost() notifications on drive eject/disconnect
 class GaplessAudioEngine : public QObject {
     Q_OBJECT

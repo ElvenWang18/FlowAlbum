@@ -29,7 +29,9 @@ enum class LyricFormat {
     Lrc,
     EnhancedLrc,
     Ttml,
-    Yrc
+    Yrc,
+    Qrc,
+    Krc
 };
 
 enum class LyricSource {
@@ -38,6 +40,8 @@ enum class LyricSource {
     EmbeddedTag,
     LocalCache,
     RemoteNetEase,
+    RemoteQQMusic,
+    RemoteKugou,
     RemoteLrcLib,
     UserImported
 };
@@ -64,8 +68,30 @@ struct LyricQuery {
     QString album;
     std::int64_t durationMs = 0;
     QString filePath;
+    QString overridePath;
+};
+
+struct LyricCandidate {
+    QString id;
+    QString provider;        // "netease", "kugou", "qqmusic", "lrclib"
+    QString title;
+    QString artist;
+    QString album;
+    QString accessKey;       // Kugou download accesskey
+    qint64 durationMs = 0;
+    qint64 durationDiffMs = 0;
+    bool isWordByWord = false;
+    bool hasTranslation = false;
+    bool hasRomaji = false;
+    double score = 0.0;
+    QString cachedSyncedText;
+    bool isYrc = false;
+    bool isQrc = false;
+    bool isKrc = false;
 };
 
 } // namespace lyrics
 
 Q_DECLARE_METATYPE(lyrics::LyricDocument)
+Q_DECLARE_METATYPE(lyrics::LyricCandidate)
+Q_DECLARE_METATYPE(QVector<lyrics::LyricCandidate>)

@@ -2,33 +2,43 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Effects
 import QtQuick.Layouts
+import "../theme"
 
-// Unified Album Detail View serving BOTH Local Library Albums and Physical Audio CDs:
-//  - Single continuous morphing stage (ZERO abrupt visibility cuts on window resize or Arc <-> Flat switch!)
-//  - Horizontal narrow resize (< 820px) smoothly choreographs:
-//      1) Metallic disc retracts cleanly back into the album sleeve
-//      2) Polar arc tracks sweep downward into the vertical scrollable tracklist below the cover
-//      3) Cover glides & shrinks to top-left compact anchor
-//      4) Album metadata + Play/action controls glide in a collision-free J-curve from BELOW cover to RIGHT of cover
-//  - Tactile Hero Spatial Transitions:
-//      - Open: Jewel case lifts off the bookshelf with mid-flight swell, soft tilt settle & continuous disc draw
-//      - Close (idle): Disc tucks back inside sleeve, case returns flush into bookshelf
-//      - Close (while playing): Disc glides down toward PlayerBar deck (staying in player) while case returns to rest on shelf!
+// Zero-Jitter Listening Desk — Unified Album Detail View (Local Albums + Physical Audio CDs):
+//  - 820±24px hysteresis + scale-based title transition (zero font.pixelSize reflow jitter!)
+//  - Flat Hero Spatial Transition (zero jarring -12 deg center-axis twist)
+//  - Subtle radial desk-lamp MultiEffect wash (<= 7% accent tint, zero hard edge)
+//  - Fine 5% architectural concentric polar arc tick rail + flywheel-smooth wheel scrolling
+//  - Local-album "编辑标签与封面" CreamButton emitting editLocalAlbumRequested()
+//  - Full Dark & Light Gallery theme harmony
 Item {
     id: root
 
+    property var themeSpec: Theme.spec(appController.themeId)
+
     signal backRequested()
     signal openBookletRequested()
+    signal editLocalAlbumRequested()
     signal editCdMetadataRequested()
     signal chooseRipFolderRequested()
 
     property bool opened: false
-    property color canvasColor: "#1B1C1F"
+    property color canvasColor: themeSpec ? themeSpec.bgCanvas : "#16171A"
     property real heroOriginX: 40
     property real heroOriginY: 96
     property real heroOriginSize: 184
     property bool hasHeroOrigin: false
     property bool openedFromShelf: false
+
+    readonly property bool lightSurface: Boolean(themeSpec && themeSpec.isLight)
+    readonly property color resolvedAccent: {
+        if (lightSurface) {
+            return themeSpec ? themeSpec.accent : "#2B5B84"
+        }
+        return appController.selectedAccentColor !== ""
+               ? appController.selectedAccentColor
+               : (themeSpec ? themeSpec.accentSoft : "#8CC4FF")
+    }
 
     // True when the album currently shown in detail view IS the actively playing album
     readonly property bool isViewingPlayingAlbum: appController.hasActivePlayback && (
@@ -57,8 +67,25 @@ Item {
     readonly property var activeTrackModel: isPhysicalCd ? cdController.trackModel : trackModel
     readonly property int activeTrackCount: activeTrackModel ? activeTrackModel.count : 0
 
-    // Responsive layout breakpoints
-    readonly property bool isCompactLayout: width < 820 || height < 470
+    // Responsive layout breakpoint with 820±24px hysteresis (eliminates resize edge chatter!)
+    property bool compactLayoutState: false
+    function updateCompactBreakpoint() {
+        if (width <= 0 || height <= 0) return
+        if (compactLayoutState) {
+            if (width > 844 && height > 482) {
+                compactLayoutState = false
+            }
+        } else {
+            if (width < 796 || height < 458) {
+                compactLayoutState = true
+            }
+        }
+    }
+    onWidthChanged: updateCompactBreakpoint()
+    onHeightChanged: updateCompactBreakpoint()
+    Component.onCompleted: updateCompactBreakpoint()
+
+    readonly property bool isCompactLayout: compactLayoutState
     readonly property bool canUseArcMode: !isCompactLayout
     readonly property bool useArcMode: canUseArcMode && (appController.detailTrackLayout !== "flat")
     readonly property bool isWideFlatLayout: canUseArcMode && (appController.detailTrackLayout === "flat")
@@ -66,8 +93,6 @@ Item {
     readonly property int padH: ultraNarrow ? 16 : (isCompactLayout ? 22 : 34)
 
     // Continuous 0..1 morph drivers for buttery horizontal resize & Arc <-> Flat transitions
-    //   flatMorph:    0.0 = Wide Arc Disc-Draw, 1.0 = Any Flat ListView (wide-flat or compact)
-    //   compactMorph: 0.0 = Wide (cover+meta stacked on left), 1.0 = Compact (meta to right of cover, list below)
     property real flatMorph: useArcMode ? 0.0 : 1.0
     Behavior on flatMorph {
         NumberAnimation { duration: 440; easing.type: Easing.InOutCubic }
@@ -78,25 +103,20 @@ Item {
         NumberAnimation { duration: 480; easing.type: Easing.InOutQuint }
     }
 
-    // Sub-phases derived smoothly from flatMorph & compactMorph (guarantees zero element overlap!)
-    //   discRetractFactor: 1.0 in Arc -> drops cleanly to 0.0 in first half of morph BEFORE meta arrives right
     readonly property real discRetractFactor: Math.max(0.0, 1.0 - flatMorph * 2.15)
-    //   arcTracksFade: sweeps down & fades out smoothly in first half of morph
     readonly property real arcTracksFade: Math.max(0.0, 1.0 - flatMorph * 1.95)
-    //   flatListReveal: rises smoothly in second half once disc & arc tracks have cleared
     readonly property real flatListReveal: Math.max(0.0, Math.min(1.0, (flatMorph - 0.34) / 0.66))
 
     // Multi-disc filter for arc mode (0 = all discs, or specific discNumber)
     property int selectedDiscFilter: 0
     property var arcTrackEntries: []
 
-    // Arc wheel state
+    // Flywheel-smooth Arc wheel state
     property real targetScrollIndex: 0
     property real smoothScrollIndex: targetScrollIndex
     Behavior on smoothScrollIndex {
-        NumberAnimation { duration: 240; easing.type: Easing.OutCubic }
+        NumberAnimation { duration: 320; easing.type: Easing.OutQuart }
     }
-    property real wheelPixelAccum: 0
 
     // Disc draw progress (0 = tucked inside sleeve, 1 = 57% drawn out in listening stage)
     property real drawProgress: 0.0
@@ -159,7 +179,6 @@ Item {
     function triggerDiscDrawEntrance() {
         discDrawDelay.stop()
         if (root.opened && root.useArcMode) {
-            // When lifted from shelf where hover already peeked 44% disc, continue seamlessly from 0.34 -> 1.0
             drawProgress = root.openedFromShelf ? 0.34 : 0.0
             discDrawDelay.restart()
         } else {
@@ -196,8 +215,6 @@ Item {
         } else {
             discDrawDelay.stop()
             closingWithDiscInPlayer = root.isViewingPlayingAlbum
-            // If this album is currently playing, keep the disc out while it drifts down to the PlayerBar deck;
-            // otherwise tuck the disc cleanly back inside the album sleeve!
             if (!closingWithDiscInPlayer) {
                 drawProgress = 0.0
             }
@@ -255,7 +272,7 @@ Item {
 
     Timer {
         id: snapTimer
-        interval: 145
+        interval: 190
         repeat: false
         onTriggered: {
             if (root.arcTrackEntries.length > 0) {
@@ -271,6 +288,41 @@ Item {
         color: root.canvasColor
         opacity: Math.min(1.0, root.enterProgress * 1.32)
         Behavior on color { ColorAnimation { duration: 420 } }
+    }
+
+    // Subtle radial desk-lamp wash (<= 7% accent tint via smooth MultiEffect blur — ZERO hard circle edge!)
+    Item {
+        id: deskLampWash
+        x: Math.round(unifiedStage.coverX - 180)
+        y: Math.round(unifiedStage.coverY - 160)
+        width: Math.round(unifiedStage.coverSize + 440)
+        height: Math.round(unifiedStage.coverSize + 360)
+        opacity: (root.lightSurface ? 0.045 : 0.065) * root.enterProgress
+        visible: opacity > 0.002
+
+        Item {
+            id: lampStage
+            anchors.fill: parent
+            visible: false
+            layer.enabled: true
+
+            Rectangle {
+                anchors.centerIn: parent
+                width: Math.max(120, parent.width * 0.42)
+                height: Math.max(120, parent.height * 0.42)
+                radius: Math.min(width, height) * 0.5
+                color: appController.selectedAccentColor !== "" ? appController.selectedAccentColor : root.resolvedAccent
+                Behavior on color { ColorAnimation { duration: 520 } }
+            }
+        }
+
+        MultiEffect {
+            anchors.fill: parent
+            source: lampStage
+            blurEnabled: true
+            blurMax: 64
+            blur: 1.0
+        }
     }
 
     // =========================================================================
@@ -295,19 +347,27 @@ Item {
             height: 24
             radius: 12
             implicitWidth: cdTopTagRow.implicitWidth + 18
-            color: "#148CC4FF"
+            color: Theme.withAlpha(root.themeSpec ? root.themeSpec.accentSoft : "#8CC4FF",
+                                   root.lightSurface ? 0.14 : 0.12)
             border.width: 1
-            border.color: "#2A8CC4FF"
+            border.color: Theme.withAlpha(root.themeSpec ? root.themeSpec.accentSoft : "#8CC4FF",
+                                          root.lightSurface ? 0.34 : 0.28)
 
             Row {
                 id: cdTopTagRow
                 anchors.centerIn: parent
                 spacing: 6
-                SvgIcon { anchors.verticalCenter: parent.verticalCenter; name: "disc"; size: 12; color: "#8CC4FF" }
+                SvgIcon {
+                    anchors.verticalCenter: parent.verticalCenter
+                    name: "disc"
+                    size: 12
+                    color: root.lightSurface ? root.themeSpec.accent : "#8CC4FF"
+                }
                 Text {
                     anchors.verticalCenter: parent.verticalCenter
                     text: cdController.driveLetter + (cdController.driveModel !== "" ? (" · " + cdController.driveModel) : "")
-                    color: "#B6D8FF"
+                    color: root.lightSurface ? root.themeSpec.accent : "#B6D8FF"
+                    font.family: Theme.fontFamily
                     font.pixelSize: 11
                     font.weight: Font.Medium
                 }
@@ -328,15 +388,22 @@ Item {
                     height: 24
                     radius: 12
                     width: discPillTxt.implicitWidth + 18
-                    color: isSelected ? "#26FFFFFF" : (discPillM.containsMouse ? "#14FFFFFF" : "transparent")
+                    color: isSelected
+                           ? (root.lightSurface ? "#1C191A1E" : "#26FFFFFF")
+                           : (discPillM.containsMouse ? (root.themeSpec ? root.themeSpec.surfaceHover : "#14FFFFFF") : "transparent")
                     border.width: 1
-                    border.color: isSelected ? "#38FFFFFF" : "#18FFFFFF"
+                    border.color: isSelected
+                                  ? (root.themeSpec ? root.themeSpec.borderHighlight : "#38FFFFFF")
+                                  : (root.themeSpec ? root.themeSpec.borderSubtle : "#18FFFFFF")
 
                     Text {
                         id: discPillTxt
                         anchors.centerIn: parent
                         text: "DISC " + modelData
-                        color: isSelected ? "#FFFFFF" : "#8E8E96"
+                        color: isSelected
+                               ? (root.themeSpec ? root.themeSpec.textPrimary : "#FFFFFF")
+                               : (root.themeSpec ? root.themeSpec.textSecondary : "#8E8E96")
+                        font.family: Theme.fontFamily
                         font.pixelSize: 11
                         font.weight: isSelected ? Font.DemiBold : Font.Normal
                         font.letterSpacing: 0.8
@@ -358,6 +425,7 @@ Item {
         // Minimalist CreamButton switching Arc Disc-Draw <-> Traditional Flat List
         CreamButton {
             visible: root.canUseArcMode
+            themeSpec: root.themeSpec
             Layout.alignment: Qt.AlignTop
             baseWidth: 32
             baseHeight: 32
@@ -381,7 +449,7 @@ Item {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
-        anchors.bottomMargin: 86 // Never overlaps bottom PlayerBar at any window size!
+        anchors.bottomMargin: 86
         clip: false
 
         // --- 1. Target Geometry for Wide Mode (Arc & Wide-Flat) ---
@@ -389,9 +457,9 @@ Item {
         readonly property real wideCoverLeft: Math.max(28, Math.min(50, width * 0.04))
         readonly property real wideCoverTop: root.isWideFlatLayout
                                              ? 56
-                                             : Math.max(54, Math.min(112, (height - wideCoverSize - 172) * 0.44))
+                                             : Math.max(54, Math.min(112, (height - wideCoverSize - 178) * 0.44))
 
-        // --- 2. Target Geometry for Compact Mode (Horizontal Narrow < 820px) ---
+        // --- 2. Target Geometry for Compact Mode (Horizontal Narrow) ---
         readonly property real compactCoverSize: Math.max(94, Math.min(128, Math.round(width * 0.23)))
         readonly property real compactCoverLeft: root.padH
         readonly property real compactCoverTop: root.isPhysicalCd ? 50 : 18
@@ -411,8 +479,7 @@ Item {
         readonly property real coverY: heroStartY + (targetCoverY - heroStartY) * root.enterProgress
         readonly property real coverSize: heroStartSize + (targetCoverSize - heroStartSize) * root.enterProgress
 
-        // --- 5. Optical Disc Geometry (Retracts cleanly inside sleeve on narrow/flat morph;
-        //        drifts downward toward PlayerBar deck when closing while actively playing!) ---
+        // --- 5. Optical Disc Geometry ---
         readonly property real effectiveDiscDraw: root.drawProgress * root.discRetractFactor
         readonly property real discRadius: coverSize * 0.485
         readonly property real discDiameter: discRadius * 2.0
@@ -428,17 +495,14 @@ Item {
         readonly property real angleStepDeg: 14.2
 
         // --- 6. Collision-Free Curved Trajectory for Album Metadata + Control Buttons ---
-        // Wide position: strictly BELOW the album cover
         readonly property real wideMetaX: wideCoverLeft
         readonly property real wideMetaY: wideCoverTop + wideCoverSize + 18
-        readonly property real wideMetaW: Math.max(wideCoverSize + 36, 268)
+        readonly property real wideMetaW: Math.max(wideCoverSize + 44, 276)
 
-        // Compact position: strictly to the RIGHT of the compact album cover
         readonly property real compactMetaX: compactCoverLeft + compactCoverSize + (root.ultraNarrow ? 14 : 18)
         readonly property real compactMetaY: compactCoverTop + 2
         readonly property real compactMetaW: Math.max(160, width - compactMetaX - root.padH)
 
-        // Asymmetric curved J-path (X leads + outward Bezier bow, Y follows) -> ZERO overlap with cover or disc!
         readonly property real metaEaseX: 1.0 - Math.pow(1.0 - root.compactMorph, 2.2)
         readonly property real metaEaseY: Math.pow(root.compactMorph, 1.75)
         readonly property real metaBowX: 4.0 * root.compactMorph * (1.0 - root.compactMorph) * 62.0
@@ -447,10 +511,10 @@ Item {
         readonly property real metaY: wideMetaY + (compactMetaY - wideMetaY) * metaEaseY + (1.0 - root.enterProgress) * 18
         readonly property real metaW: wideMetaW + (compactMetaW - wideMetaW) * root.compactMorph
 
-        // --- 7. Vertical Flat TrackList Container Geometry (Wide-Flat right column <-> Compact below header) ---
+        // --- 7. Vertical Flat TrackList Container Geometry ---
         readonly property real compactHeaderBottom: Math.max(compactCoverTop + compactCoverSize,
                                                              compactMetaY + unifiedMetaBlock.implicitHeight)
-        readonly property real wideListX: wideCoverLeft + wideCoverSize + 40
+        readonly property real wideListX: wideCoverLeft + wideCoverSize + 44
         readonly property real wideListY: 56
         readonly property real wideListW: Math.max(240, width - wideListX - root.padH)
         readonly property real wideListH: Math.max(120, height - wideListY - 8)
@@ -465,7 +529,7 @@ Item {
         readonly property real flatListW: wideListW + (compactListW - wideListW) * root.compactMorph
         readonly property real flatListH: wideListH + (compactListH - wideListH) * root.compactMorph
 
-        // Smooth wheel interaction for Polar Arc mode (auto-disabled when in Flat ListView mode)
+        // Flywheel-like wheel interaction for Polar Arc mode
         WheelHandler {
             id: arcWheelHandler
             enabled: root.useArcMode && root.flatMorph < 0.25
@@ -473,42 +537,94 @@ Item {
             onWheel: function(event) {
                 if (root.arcTrackEntries.length <= 1) return
                 var maxIdx = root.arcTrackEntries.length - 1
-                var deltaY = event.angleDelta.y
-                if (Math.abs(deltaY) >= 100) {
-                    var steps = deltaY > 0 ? -1 : 1
-                    root.targetScrollIndex = Math.max(0, Math.min(maxIdx, Math.round(root.targetScrollIndex) + steps))
-                    snapTimer.stop()
-                } else {
-                    root.targetScrollIndex = Math.max(0, Math.min(maxIdx, root.targetScrollIndex - deltaY / 92.0))
+                if (event.pixelDelta && Math.abs(event.pixelDelta.y) > 0) {
+                    var stepFrac = -event.pixelDelta.y / 58.0
+                    root.targetScrollIndex = Math.max(0, Math.min(maxIdx, root.targetScrollIndex + stepFrac))
                     snapTimer.restart()
+                } else {
+                    var deltaY = event.angleDelta.y
+                    if (Math.abs(deltaY) >= 100) {
+                        var steps = deltaY > 0 ? -1 : 1
+                        root.targetScrollIndex = Math.max(0, Math.min(maxIdx, Math.round(root.targetScrollIndex) + steps))
+                        snapTimer.stop()
+                    } else {
+                        root.targetScrollIndex = Math.max(0, Math.min(maxIdx, root.targetScrollIndex - deltaY / 88.0))
+                        snapTimer.restart()
+                    }
                 }
             }
         }
 
-        // Subtle curved arc 3-o'clock focus notch hairline
-        Item {
+        // Fine 5% architectural concentric polar arc tick rail + 3-o'clock focus notch
+        Canvas {
+            id: polarTickRail
             z: 1
-            x: unifiedStage.discCenterX - unifiedStage.arcRadius
-            y: unifiedStage.discCenterY - unifiedStage.arcRadius
-            width: unifiedStage.arcRadius * 2
-            height: unifiedStage.arcRadius * 2
-            opacity: unifiedStage.effectiveDiscDraw * root.arcTracksFade * root.enterProgress * 0.45
+            readonly property real railRadius: unifiedStage.arcRadius - 8
+            x: Math.round(unifiedStage.discCenterX - railRadius - 14)
+            y: Math.round(unifiedStage.discCenterY - railRadius - 14)
+            width: Math.round((railRadius + 14) * 2)
+            height: Math.round((railRadius + 14) * 2)
+            opacity: unifiedStage.effectiveDiscDraw * root.arcTracksFade * root.enterProgress
             visible: opacity > 0.01
 
-            Rectangle {
-                x: parent.width - 6
-                y: parent.height * 0.5 - 1
-                width: 10
-                height: 2
-                radius: 1
-                color: appController.selectedAccentColor
-                opacity: 0.78
+            property color railInk: root.lightSurface ? "#191A1E" : "#FFFFFF"
+            property color focusAccent: root.resolvedAccent
+            onRailRadiusChanged: requestPaint()
+            onRailInkChanged: requestPaint()
+            onFocusAccentChanged: requestPaint()
+            onVisibleChanged: if (visible) requestPaint()
+
+            onPaint: {
+                var ctx = getContext("2d")
+                ctx.reset()
+                var cx = width * 0.5
+                var cy = height * 0.5
+                var r = railRadius
+                if (r < 40) return
+
+                var ink = railInk
+                var startRad = -64.0 * Math.PI / 180.0
+                var endRad = 64.0 * Math.PI / 180.0
+
+                // Fine 5% concentric architectural arc hairline
+                ctx.beginPath()
+                ctx.arc(cx, cy, r, startRad, endRad, false)
+                ctx.strokeStyle = "rgba(" + Math.round(ink.r * 255) + "," + Math.round(ink.g * 255) + "," + Math.round(ink.b * 255) + ", 0.055)"
+                ctx.lineWidth = 1
+                ctx.stroke()
+
+                // Secondary inner faint concentric reference arc
+                ctx.beginPath()
+                ctx.arc(cx, cy, r - 6, startRad * 0.85, endRad * 0.85, false)
+                ctx.strokeStyle = "rgba(" + Math.round(ink.r * 255) + "," + Math.round(ink.g * 255) + "," + Math.round(ink.b * 255) + ", 0.03)"
+                ctx.lineWidth = 1
+                ctx.stroke()
+
+                // Architectural radial degree ticks at every angleStepDeg
+                var step = unifiedStage.angleStepDeg
+                for (var deg = -56.8; deg <= 57.0; deg += step) {
+                    var rad = deg * Math.PI / 180.0
+                    var isCenter = Math.abs(deg) < 1.0
+                    var innerR = isCenter ? (r - 6) : (r - 3)
+                    var outerR = isCenter ? (r + 5) : (r + 2)
+                    ctx.beginPath()
+                    ctx.moveTo(cx + innerR * Math.cos(rad), cy + innerR * Math.sin(rad))
+                    ctx.lineTo(cx + outerR * Math.cos(rad), cy + outerR * Math.sin(rad))
+                    if (isCenter) {
+                        var ac = focusAccent
+                        ctx.strokeStyle = "rgba(" + Math.round(ac.r * 255) + "," + Math.round(ac.g * 255) + "," + Math.round(ac.b * 255) + ", 0.72)"
+                        ctx.lineWidth = 1.8
+                    } else {
+                        ctx.strokeStyle = "rgba(" + Math.round(ink.r * 255) + "," + Math.round(ink.g * 255) + "," + Math.round(ink.b * 255) + ", 0.08)"
+                        ctx.lineWidth = 1
+                    }
+                    ctx.stroke()
+                }
             }
         }
 
         // =====================================================================
-        // LAYER 1: METALLIC OPTICAL DISC (Behind Cover; retracts inside sleeve on resize/flat,
-        //          glides toward PlayerBar deck when closing while playing!)
+        // LAYER 1: METALLIC OPTICAL DISC (Behind Cover; retracts inside sleeve on resize/flat)
         // =====================================================================
         OpticalDiscArt {
             id: detailOpticalDisc
@@ -517,7 +633,7 @@ Item {
             x: unifiedStage.discCenterX - unifiedStage.discRadius
             y: unifiedStage.discCenterY - unifiedStage.discRadius
             scale: unifiedStage.deckReturnScale
-            // Tactile -7 deg/track wheel follow ONLY — gently unwinds as disc tucks back into sleeve
+            // Tactile -7 deg/track wheel follow ONLY — NEVER spins during playback
             discRotation: -root.smoothScrollIndex * 7.0 * unifiedStage.effectiveDiscDraw
             sheenOpacity: 0.25
             showShadow: unifiedStage.effectiveDiscDraw > 0.08
@@ -530,7 +646,7 @@ Item {
         }
 
         // =====================================================================
-        // LAYER 2: SINGLE PERSISTENT ALBUM COVER (Hero extraction + Wide <-> Compact morph)
+        // LAYER 2: SINGLE PERSISTENT ALBUM COVER (Smooth Flat Hero Lift — zero -12 deg twist!)
         // =====================================================================
         Item {
             id: unifiedCoverBox
@@ -539,31 +655,26 @@ Item {
             y: unifiedStage.coverY
             width: unifiedStage.coverSize
             height: unifiedStage.coverSize
-            // Tactile physical lift swell as the jewel case lifts off the shelf toward the listener
-            scale: 1.0 + (root.hasHeroOrigin ? (0.048 * unifiedStage.liftArc) : 0.0)
+            scale: 1.0 + (root.hasHeroOrigin ? (0.042 * unifiedStage.liftArc) : 0.0)
             opacity: root.hasHeroOrigin ? Math.min(1.0, root.enterProgress * 4.5) : root.enterProgress
-
-            // Subtle 3D Y-axis physical settle tilt when lifted off the bookshelf
-            transform: Rotation {
-                origin.x: unifiedCoverBox.width * 0.5
-                origin.y: unifiedCoverBox.height * 0.5
-                axis { x: 0; y: 1; z: 0 }
-                angle: root.openedFromShelf ? (1.0 - root.enterProgress) * -12.0 : 0.0
-            }
 
             RoundedCoverArt {
                 anchors.fill: parent
+                themeSpec: root.themeSpec
                 sourceUrl: appController.selectedAlbumCoverUrl
                 radius: 8 - 2 * root.compactMorph
-                fallbackColor: root.isPhysicalCd ? "#242731" : "#2C2C2E"
+                fallbackColor: root.isPhysicalCd
+                               ? (root.lightSurface ? "#DCE2EC" : "#242731")
+                               : (root.lightSurface ? "#E4DFD6" : "#2C2C2E")
                 fallbackIcon: root.isPhysicalCd ? "disc" : "music-note"
                 fallbackIconSize: Math.round(56 - 22 * root.compactMorph)
-                fallbackIconColor: root.isPhysicalCd ? "#76C8E2FF" : "#58FFFFFF"
+                fallbackIconColor: root.isPhysicalCd
+                                   ? (root.lightSurface ? "#78326090" : "#76C8E2FF")
+                                   : (root.lightSurface ? "#5A191A1E" : "#58FFFFFF")
                 decodeSize: 640
                 shadowEnabled: true
-                shadowColor: "#88000000"
-                shadowBlur: 0.62 + 0.24 * unifiedStage.liftArc
-                shadowVerticalOffset: 10 + 10 * unifiedStage.liftArc
+                shadowBlur: 0.62 + 0.20 * unifiedStage.liftArc
+                shadowVerticalOffset: 10 + 8 * unifiedStage.liftArc
             }
 
             Rectangle {
@@ -571,16 +682,15 @@ Item {
                 radius: 8 - 2 * root.compactMorph
                 color: "transparent"
                 border.width: 1
-                border.color: root.isViewingPlayingAlbum ? Qt.rgba(Qt.color(appController.selectedAccentColor).r,
-                                                                   Qt.color(appController.selectedAccentColor).g,
-                                                                   Qt.color(appController.selectedAccentColor).b, 0.36)
-                                                         : "#1EFFFFFF"
+                border.color: root.isViewingPlayingAlbum
+                              ? Theme.withAlpha(root.resolvedAccent, 0.40)
+                              : (root.themeSpec ? root.themeSpec.borderSubtle : "#1EFFFFFF")
             }
         }
 
         // =====================================================================
         // LAYER 3: SINGLE PERSISTENT METADATA & ACTION CONSOLE
-        //          Glides smoothly in a J-curve from BELOW cover (wide) -> RIGHT of cover (compact)
+        //          Zero-jitter elevated 25px typography via crisp scale transform!
         // =====================================================================
         ColumnLayout {
             id: unifiedMetaBlock
@@ -588,37 +698,62 @@ Item {
             x: unifiedStage.metaX
             y: unifiedStage.metaY
             width: unifiedStage.metaW
-            spacing: root.compactMorph > 0.5 ? 9 : 12
+            spacing: root.compactMorph > 0.5 ? 9 : 13
             opacity: Math.max(0.0, (root.enterProgress - 0.22) / 0.78)
 
             ColumnLayout {
                 Layout.fillWidth: true
                 spacing: 3
 
-                Text {
+                // Elevated 25px title using crisp scale transform (ZERO font.pixelSize reflow jitter!)
+                Item {
+                    id: titleScaleSlot
                     Layout.fillWidth: true
-                    text: appController.selectedAlbumTitle
-                    color: "#F5F5F7"
-                    font.pixelSize: Math.round(20 - 3 * root.compactMorph)
-                    font.weight: Font.Bold
-                    elide: Text.ElideRight
-                    maximumLineCount: 2
-                    wrapMode: Text.Wrap
+                    readonly property real titleScale: 1.0 - 0.24 * root.compactMorph
+                    Layout.preferredHeight: Math.ceil(albumTitleText.implicitHeight * titleScale)
+
+                    Text {
+                        id: albumTitleText
+                        width: titleScaleSlot.width
+                        text: appController.selectedAlbumTitle
+                        color: root.themeSpec ? root.themeSpec.textPrimary : "#F5F5F7"
+                        font.family: Theme.fontFamily
+                        font.pixelSize: 25
+                        font.weight: Font.Bold
+                        font.letterSpacing: -0.2
+                        elide: Text.ElideRight
+                        maximumLineCount: 2
+                        wrapMode: Text.Wrap
+                        scale: titleScaleSlot.titleScale
+                        transformOrigin: Item.TopLeft
+                    }
                 }
 
-                Text {
+                Item {
+                    id: artistScaleSlot
                     Layout.fillWidth: true
-                    text: appController.selectedAlbumArtist
-                    color: appController.selectedAccentColor
-                    font.pixelSize: Math.round(14 - 1.5 * root.compactMorph)
-                    font.weight: Font.Medium
-                    elide: Text.ElideRight
+                    readonly property real artistScale: 1.0 - 0.10 * root.compactMorph
+                    Layout.preferredHeight: Math.ceil(albumArtistText.implicitHeight * artistScale)
+
+                    Text {
+                        id: albumArtistText
+                        width: artistScaleSlot.width
+                        text: appController.selectedAlbumArtist
+                        color: root.resolvedAccent
+                        font.family: Theme.fontFamily
+                        font.pixelSize: 14
+                        font.weight: Font.Medium
+                        elide: Text.ElideRight
+                        scale: artistScaleSlot.artistScale
+                        transformOrigin: Item.TopLeft
+                    }
                 }
 
                 Text {
                     Layout.fillWidth: true
                     text: appController.selectedAlbumMetaText
-                    color: "#8E8E93"
+                    color: root.themeSpec ? root.themeSpec.textSecondary : "#8E8E93"
+                    font.family: Theme.fontFamily
                     font.pixelSize: 11
                     font.features: ({ "tnum": 1 })
                     elide: Text.ElideRight
@@ -631,11 +766,17 @@ Item {
                 spacing: root.ultraNarrow ? 6 : 8
                 z: 20
 
+                // Primary Play Button (high-contrast inverted pill for both Dark and Light Gallery!)
                 Rectangle {
                     width: root.ultraNarrow ? 88 : 104
                     height: root.compactMorph > 0.5 ? 32 : 35
                     radius: 8
-                    color: primaryPlayMouse.containsMouse ? "#FFFFFF" : "#EBEBF0"
+                    color: root.lightSurface
+                           ? (primaryPlayMouse.containsMouse ? "#2B2D35" : "#191A1E")
+                           : (primaryPlayMouse.containsMouse ? "#FFFFFF" : "#EBEBF0")
+                    scale: primaryPlayMouse.pressed ? 0.96 : 1.0
+                    Behavior on scale { NumberAnimation { duration: 100 } }
+                    Behavior on color { ColorAnimation { duration: 140 } }
 
                     Row {
                         anchors.centerIn: parent
@@ -644,12 +785,13 @@ Item {
                             anchors.verticalCenter: parent.verticalCenter
                             name: "play"
                             size: 13
-                            color: "#141416"
+                            color: root.lightSurface ? "#FFFFFF" : "#141416"
                         }
                         Text {
                             anchors.verticalCenter: parent.verticalCenter
                             text: "播放"
-                            color: "#141416"
+                            color: root.lightSurface ? "#FFFFFF" : "#141416"
+                            font.family: Theme.fontFamily
                             font.pixelSize: 13
                             font.weight: Font.DemiBold
                         }
@@ -664,24 +806,31 @@ Item {
                     }
                 }
 
-                // Local album buttons
+                // Local album: Favorite
                 CreamButton {
                     visible: !root.isPhysicalCd
+                    themeSpec: root.themeSpec
                     baseWidth: root.compactMorph > 0.5 ? 32 : 35
                     baseHeight: root.compactMorph > 0.5 ? 32 : 35
                     meltedHeight: 56
                     iconName: appController.selectedAlbumFavorite ? "star-filled" : "star-outline"
                     label: appController.selectedAlbumFavorite ? "取消偏爱" : "偏爱专辑"
                     iconSize: 16
-                    iconColor: appController.selectedAlbumFavorite ? "#F5C451" : "#D6D6DC"
-                    activeIconColor: appController.selectedAlbumFavorite ? "#F5C451" : "#FFFFFF"
+                    iconColor: appController.selectedAlbumFavorite
+                               ? "#E5AE32"
+                               : (root.themeSpec ? root.themeSpec.iconDefault : "#D6D6DC")
+                    activeIconColor: appController.selectedAlbumFavorite
+                                     ? "#E5AE32"
+                                     : (root.themeSpec ? root.themeSpec.iconActive : "#FFFFFF")
                     active: appController.selectedAlbumFavorite
                     groupState: detailCreamGroup
                     onClicked: appController.toggleAlbumFavorite(appController.selectedAlbumId)
                 }
 
+                // Local album: Digital Booklet
                 CreamButton {
                     visible: !root.isPhysicalCd && appController.selectedBookletCount > 0
+                    themeSpec: root.themeSpec
                     baseWidth: root.compactMorph > 0.5 ? 32 : 35
                     baseHeight: root.compactMorph > 0.5 ? 32 : 35
                     meltedHeight: 56
@@ -692,9 +841,24 @@ Item {
                     onClicked: root.openBookletRequested()
                 }
 
+                // Local album: Edit Tags & HD Cover (NEW V1.0)
+                CreamButton {
+                    visible: !root.isPhysicalCd
+                    themeSpec: root.themeSpec
+                    baseWidth: root.compactMorph > 0.5 ? 32 : 35
+                    baseHeight: root.compactMorph > 0.5 ? 32 : 35
+                    meltedHeight: 58
+                    iconName: "edit-tag"
+                    label: "编辑标签与封面"
+                    iconSize: 15
+                    groupState: detailCreamGroup
+                    onClicked: root.editLocalAlbumRequested()
+                }
+
                 // Physical CD compact action buttons
                 CreamButton {
                     visible: root.isPhysicalCd
+                    themeSpec: root.themeSpec
                     baseWidth: root.compactMorph > 0.5 ? 32 : 35
                     baseHeight: root.compactMorph > 0.5 ? 32 : 35
                     meltedHeight: 56
@@ -703,7 +867,7 @@ Item {
                     iconSize: 15
                     active: cdController.isRipping
                     hasBadgeDot: cdController.isRipping
-                    badgeColor: "#8CC4FF"
+                    badgeColor: root.themeSpec ? root.themeSpec.accentSoft : "#8CC4FF"
                     groupState: detailCreamGroup
                     onClicked: {
                         if (cdController.isRipping) cdController.cancelRip()
@@ -713,6 +877,7 @@ Item {
 
                 CreamButton {
                     visible: root.isPhysicalCd
+                    themeSpec: root.themeSpec
                     baseWidth: root.compactMorph > 0.5 ? 32 : 35
                     baseHeight: root.compactMorph > 0.5 ? 32 : 35
                     meltedHeight: 56
@@ -721,13 +886,14 @@ Item {
                     iconSize: 15
                     active: cdController.listenAndRipEnabled
                     hasBadgeDot: cdController.listenAndRipEnabled
-                    badgeColor: "#6EE7B7"
+                    badgeColor: "#44C98C"
                     groupState: detailCreamGroup
                     onClicked: cdController.listenAndRipEnabled = !cdController.listenAndRipEnabled
                 }
 
                 CreamButton {
                     visible: root.isPhysicalCd
+                    themeSpec: root.themeSpec
                     baseWidth: root.compactMorph > 0.5 ? 32 : 35
                     baseHeight: root.compactMorph > 0.5 ? 32 : 35
                     meltedHeight: 56
@@ -740,6 +906,7 @@ Item {
 
                 CreamButton {
                     visible: root.isPhysicalCd
+                    themeSpec: root.themeSpec
                     baseWidth: root.compactMorph > 0.5 ? 32 : 35
                     baseHeight: root.compactMorph > 0.5 ? 32 : 35
                     meltedHeight: 56
@@ -767,9 +934,9 @@ Item {
                         height: 22
                         radius: 11
                         implicitWidth: fmtRow.implicitWidth + 6
-                        color: "#12FFFFFF"
+                        color: root.lightSurface ? "#0C191A1E" : "#12FFFFFF"
                         border.width: 1
-                        border.color: "#1CFFFFFF"
+                        border.color: root.themeSpec ? root.themeSpec.borderSubtle : "#1CFFFFFF"
 
                         Row {
                             id: fmtRow
@@ -789,13 +956,18 @@ Item {
                                     width: 42
                                     height: 16
                                     radius: 8
-                                    color: sel ? "#2EFFFFFF" : (fmtM.containsMouse && avail ? "#16FFFFFF" : "transparent")
+                                    color: sel
+                                           ? (root.lightSurface ? "#22191A1E" : "#2EFFFFFF")
+                                           : (fmtM.containsMouse && avail ? (root.themeSpec ? root.themeSpec.surfaceHover : "#16FFFFFF") : "transparent")
                                     opacity: avail ? 1.0 : 0.35
 
                                     Text {
                                         anchors.centerIn: parent
                                         text: modelData.label
-                                        color: sel ? "#FFFFFF" : "#A0A0AA"
+                                        color: sel
+                                               ? (root.themeSpec ? root.themeSpec.textPrimary : "#FFFFFF")
+                                               : (root.themeSpec ? root.themeSpec.textSecondary : "#A0A0AA")
+                                        font.family: Theme.fontFamily
                                         font.pixelSize: 10
                                         font.weight: sel ? Font.DemiBold : Font.Medium
                                     }
@@ -819,7 +991,10 @@ Item {
                         text: cdController.ripStatusText !== ""
                               ? cdController.ripStatusText
                               : (cdController.ripOutputRoot !== "" ? "归档目录已就绪" : "首次抓轨选择目录")
-                        color: dirM.containsMouse ? "#C8C8D2" : "#787882"
+                        color: dirM.containsMouse
+                               ? (root.themeSpec ? root.themeSpec.textPrimary : "#C8C8D2")
+                               : (root.themeSpec ? root.themeSpec.textMuted : "#787882")
+                        font.family: Theme.fontFamily
                         font.pixelSize: 10
                         elide: Text.ElideRight
 
@@ -843,13 +1018,13 @@ Item {
                         width: parent.width
                         height: 3
                         radius: 1.5
-                        color: "#22FFFFFF"
+                        color: root.themeSpec ? root.themeSpec.borderSubtle : "#22FFFFFF"
 
                         Rectangle {
                             width: parent.width * cdController.ripProgress
                             height: parent.height
                             radius: 1.5
-                            color: "#8CC4FF"
+                            color: root.themeSpec ? root.themeSpec.accentSoft : "#8CC4FF"
                             Behavior on width { NumberAnimation { duration: 160 } }
                         }
                     }
@@ -857,7 +1032,8 @@ Item {
                     Text {
                         width: parent.width
                         text: cdController.ripStatusText
-                        color: "#A8D0FF"
+                        color: root.lightSurface ? root.themeSpec.accent : "#A8D0FF"
+                        font.family: Theme.fontFamily
                         font.pixelSize: 10
                         font.features: ({ "tnum": 1 })
                         elide: Text.ElideRight
@@ -867,7 +1043,7 @@ Item {
         }
 
         // =====================================================================
-        // LAYER 4A: POLAR ARC TRACKLIST (Sweeps downward smoothly as window narrows!)
+        // LAYER 4A: POLAR ARC TRACKLIST
         // =====================================================================
         Item {
             id: polarTrackLayer
@@ -888,7 +1064,6 @@ Item {
                     readonly property real thetaDeg: delta * unifiedStage.angleStepDeg
                     readonly property bool withinWindow: Math.abs(thetaDeg) <= 64.0
                     readonly property real clampedDeg: Math.max(-64.0, Math.min(64.0, thetaDeg))
-                    // During narrow morph, items sweep gracefully downward along the arc toward below-cover
                     readonly property real morphSweepDeg: root.compactMorph * 26.0
                     readonly property real thetaRad: (clampedDeg + morphSweepDeg) * Math.PI / 180.0
 
@@ -900,7 +1075,6 @@ Item {
                     readonly property real arcBaseY: Math.round(unifiedStage.discCenterY + unifiedStage.arcRadius * Math.sin(thetaRad) - height * 0.5)
 
                     visible: withinWindow
-                    // Sweep gently inward & downward during compact morph so tracks flow toward below-cover
                     x: Math.round(arcBaseX + (unifiedStage.compactListX + 12 - arcBaseX) * root.compactMorph * 0.42)
                     y: Math.round(arcBaseY + root.compactMorph * 64.0)
                     width: Math.max(150, Math.min(460, unifiedStage.width - x - root.padH))
@@ -908,7 +1082,7 @@ Item {
                     z: Math.round(focusFactor * 50)
                     transformOrigin: Item.Left
                     scale: (0.96 + focusFactor * 0.055) * (1.0 - root.flatMorph * 0.04)
-                    opacity: Math.max(0.14, 1.0 - Math.abs(delta) * 0.19) *
+                    opacity: Math.max(0.16, 1.0 - Math.abs(delta) * 0.19) *
                              unifiedStage.effectiveDiscDraw *
                              root.arcTracksFade *
                              Math.max(0.0, (root.enterProgress - 0.15) / 0.85)
@@ -917,16 +1091,16 @@ Item {
                         anchors.fill: parent
                         radius: 10
                         color: arcTrackDelegate.isPlayingItem
-                               ? "#20FFFFFF"
+                               ? (root.lightSurface ? "#14191A1E" : "#1FFFFFFF")
                                : (arcItemMouse.containsMouse
-                                  ? "#16FFFFFF"
-                                  : (arcTrackDelegate.focusFactor > 0.55 ? "#12FFFFFF" : "transparent"))
+                                  ? (root.themeSpec ? root.themeSpec.surfaceHover : "#16FFFFFF")
+                                  : (arcTrackDelegate.focusFactor > 0.55
+                                     ? (root.lightSurface ? "#0B191A1E" : "#11FFFFFF")
+                                     : "transparent"))
                         border.width: (arcTrackDelegate.focusFactor > 0.65 || arcTrackDelegate.isPlayingItem) ? 1 : 0
                         border.color: arcTrackDelegate.isPlayingItem
-                                      ? Qt.rgba(Qt.color(appController.selectedAccentColor).r,
-                                                Qt.color(appController.selectedAccentColor).g,
-                                                Qt.color(appController.selectedAccentColor).b, 0.45)
-                                      : "#1EFFFFFF"
+                                      ? Theme.withAlpha(root.resolvedAccent, 0.45)
+                                      : (root.themeSpec ? root.themeSpec.borderSubtle : "#1EFFFFFF")
                         Behavior on color { ColorAnimation { duration: 130 } }
 
                         RowLayout {
@@ -944,7 +1118,7 @@ Item {
                                     visible: arcTrackDelegate.isPlayingItem
                                     name: appController.isPlaying ? "pause" : "play"
                                     size: 13
-                                    color: appController.selectedAccentColor
+                                    color: root.resolvedAccent
                                 }
 
                                 Text {
@@ -954,7 +1128,10 @@ Item {
                                            ? arcTrackDelegate.modelData.trackNumber
                                            : (arcTrackDelegate.modelData.sourceIndex + 1))
                                           .toString().padStart(2, "0")
-                                    color: arcTrackDelegate.focusFactor > 0.55 ? "#C4C6D0" : "#6E707A"
+                                    color: arcTrackDelegate.focusFactor > 0.55
+                                           ? (root.themeSpec ? root.themeSpec.textSecondary : "#C4C6D0")
+                                           : (root.themeSpec ? root.themeSpec.textMuted : "#6E707A")
+                                    font.family: Theme.fontFamily
                                     font.pixelSize: 11
                                     font.weight: Font.DemiBold
                                     font.features: ({ "tnum": 1 })
@@ -969,8 +1146,9 @@ Item {
                                     Layout.fillWidth: true
                                     text: arcTrackDelegate.modelData.title
                                     color: (arcTrackDelegate.isPlayingItem || arcTrackDelegate.focusFactor > 0.55)
-                                           ? "#FFFFFF"
-                                           : "#D4D4DC"
+                                           ? (root.themeSpec ? root.themeSpec.textPrimary : "#FFFFFF")
+                                           : (root.lightSurface ? "#3E4048" : "#D4D4DC")
+                                    font.family: Theme.fontFamily
                                     font.pixelSize: 13
                                     font.weight: (arcTrackDelegate.isPlayingItem || arcTrackDelegate.focusFactor > 0.55)
                                                  ? Font.DemiBold
@@ -981,7 +1159,8 @@ Item {
                                 Text {
                                     Layout.fillWidth: true
                                     text: arcTrackDelegate.modelData.artist
-                                    color: "#8E8E96"
+                                    color: root.themeSpec ? root.themeSpec.textSecondary : "#8E8E96"
+                                    font.family: Theme.fontFamily
                                     font.pixelSize: 10
                                     elide: Text.ElideRight
                                     visible: arcTrackDelegate.modelData.artist !== "" &&
@@ -998,7 +1177,9 @@ Item {
                                     anchors.centerIn: parent
                                     name: arcTrackDelegate.modelData.isLoved ? "heart-filled" : "heart-outline"
                                     size: 13
-                                    color: arcTrackDelegate.modelData.isLoved ? "#FA4B66" : "#8E8E93"
+                                    color: arcTrackDelegate.modelData.isLoved
+                                           ? "#FA4B66"
+                                           : (root.themeSpec ? root.themeSpec.textSecondary : "#8E8E93")
                                     opacity: (arcTrackDelegate.modelData.isLoved || arcItemMouse.containsMouse) ? 1.0 : 0.0
                                     Behavior on opacity { NumberAnimation { duration: 130 } }
                                 }
@@ -1017,7 +1198,10 @@ Item {
                                 Layout.preferredWidth: 40
                                 horizontalAlignment: Text.AlignRight
                                 text: arcTrackDelegate.modelData.durationText
-                                color: arcTrackDelegate.focusFactor > 0.55 ? "#B4B6C0" : "#767882"
+                                color: arcTrackDelegate.focusFactor > 0.55
+                                       ? (root.themeSpec ? root.themeSpec.textSecondary : "#B4B6C0")
+                                       : (root.themeSpec ? root.themeSpec.textMuted : "#767882")
+                                font.family: Theme.fontFamily
                                 font.pixelSize: 11
                                 font.features: ({ "tnum": 1 })
                             }
@@ -1044,8 +1228,7 @@ Item {
         }
 
         // =====================================================================
-        // LAYER 4B: FLAT SCROLLABLE TRACKLIST (Rises smoothly below cover in compact mode,
-        //           or on right column in wide-flat mode — NEVER collides with header or PlayerBar!)
+        // LAYER 4B: FLAT SCROLLABLE TRACKLIST
         // =====================================================================
         Item {
             id: flatTrackContainer
@@ -1058,7 +1241,6 @@ Item {
             visible: opacity > 0.01
             enabled: !root.useArcMode && root.flatListReveal > 0.45
 
-            // Subtle architectural divider separating compact cover+meta header from tracklist
             Rectangle {
                 visible: root.compactMorph > 0.45
                 opacity: Math.max(0.0, (root.compactMorph - 0.45) / 0.55)
@@ -1067,7 +1249,7 @@ Item {
                 anchors.left: parent.left
                 anchors.right: parent.right
                 height: 1
-                color: "#12FFFFFF"
+                color: root.themeSpec ? root.themeSpec.borderSubtle : "#12FFFFFF"
             }
 
             ListView {
@@ -1097,7 +1279,8 @@ Item {
 
                         Text {
                             text: "DISC " + section
-                            color: "#76767E"
+                            color: root.themeSpec ? root.themeSpec.textMuted : "#76767E"
+                            font.family: Theme.fontFamily
                             font.pixelSize: 11
                             font.weight: Font.DemiBold
                             font.letterSpacing: 1.5
@@ -1106,7 +1289,7 @@ Item {
                         Rectangle {
                             Layout.fillWidth: true
                             height: 1
-                            color: "#12FFFFFF"
+                            color: root.themeSpec ? root.themeSpec.borderSubtle : "#12FFFFFF"
                         }
                     }
                 }
@@ -1132,8 +1315,10 @@ Item {
                     height: 46
                     radius: 8
                     color: isPlayingTrack
-                           ? "#18FFFFFF"
-                           : (rowMouse.containsMouse ? "#0EFFFFFF" : "transparent")
+                           ? (root.lightSurface ? "#14191A1E" : "#18FFFFFF")
+                           : (rowMouse.containsMouse
+                              ? (root.themeSpec ? root.themeSpec.surfaceHover : "#0EFFFFFF")
+                              : "transparent")
                     Behavior on color { ColorAnimation { duration: 120 } }
 
                     RowLayout {
@@ -1151,7 +1336,7 @@ Item {
                                 visible: trackRow.isPlayingTrack
                                 name: appController.isPlaying ? "pause" : "play"
                                 size: 13
-                                color: appController.selectedAccentColor
+                                color: root.resolvedAccent
                             }
 
                             Text {
@@ -1159,7 +1344,8 @@ Item {
                                 visible: !trackRow.isPlayingTrack
                                 text: (trackRow.trackNumber > 0 ? trackRow.trackNumber : (trackRow.index + 1))
                                       .toString().padStart(2, "0")
-                                color: "#76767E"
+                                color: root.themeSpec ? root.themeSpec.textMuted : "#76767E"
+                                font.family: Theme.fontFamily
                                 font.pixelSize: 11
                                 font.weight: Font.Medium
                                 font.features: ({ "tnum": 1 })
@@ -1173,7 +1359,10 @@ Item {
                             Text {
                                 Layout.fillWidth: true
                                 text: trackRow.title
-                                color: trackRow.isPlayingTrack ? "#FFFFFF" : "#ECECF0"
+                                color: trackRow.isPlayingTrack
+                                       ? (root.themeSpec ? root.themeSpec.textPrimary : "#FFFFFF")
+                                       : (root.lightSurface ? "#282A30" : "#ECECF0")
+                                font.family: Theme.fontFamily
                                 font.pixelSize: 13
                                 font.weight: trackRow.isPlayingTrack ? Font.DemiBold : Font.Normal
                                 elide: Text.ElideRight
@@ -1182,7 +1371,8 @@ Item {
                             Text {
                                 Layout.fillWidth: true
                                 text: trackRow.artist
-                                color: "#8E8E93"
+                                color: root.themeSpec ? root.themeSpec.textSecondary : "#8E8E93"
+                                font.family: Theme.fontFamily
                                 font.pixelSize: 11
                                 elide: Text.ElideRight
                                 visible: trackRow.artist !== "" && trackRow.artist !== appController.selectedAlbumArtist
@@ -1192,7 +1382,8 @@ Item {
                         Text {
                             visible: !root.isCompactLayout && trackRow.qualityBadge !== ""
                             text: trackRow.qualityBadge
-                            color: "#6C6C72"
+                            color: root.themeSpec ? root.themeSpec.textMuted : "#6C6C72"
+                            font.family: Theme.fontFamily
                             font.pixelSize: 10
                             font.weight: Font.Medium
                         }
@@ -1206,7 +1397,9 @@ Item {
                                 anchors.centerIn: parent
                                 name: trackRow.isLoved ? "heart-filled" : "heart-outline"
                                 size: 14
-                                color: trackRow.isLoved ? "#FA4B66" : "#8E8E93"
+                                color: trackRow.isLoved
+                                       ? "#FA4B66"
+                                       : (root.themeSpec ? root.themeSpec.textSecondary : "#8E8E93")
                                 opacity: (trackRow.isLoved || rowMouse.containsMouse) ? 1.0 : 0.0
                                 Behavior on opacity { NumberAnimation { duration: 140 } }
                             }
@@ -1225,7 +1418,8 @@ Item {
                             Layout.preferredWidth: 40
                             horizontalAlignment: Text.AlignRight
                             text: trackRow.durationText
-                            color: "#8E8E93"
+                            color: root.themeSpec ? root.themeSpec.textSecondary : "#8E8E93"
+                            font.family: Theme.fontFamily
                             font.pixelSize: 11
                             font.features: ({ "tnum": 1 })
                         }

@@ -113,17 +113,55 @@ public:
         }
     }
 
-    bool open(const QString& filePath, std::uint32_t sampleRate, std::uint32_t channels) {
+    bool open(const QString& filePath,
+              std::uint32_t sampleRate,
+              std::uint32_t channels,
+              std::int64_t cueStartMs = 0,
+              std::int64_t cueEndMs = 0) {
+        const QString realPath = core::realAudioFilePath(filePath);
         ma_decoder_config cfg = ma_decoder_config_init(ma_format_f32, channels, sampleRate);
-        const std::wstring widePath = filePath.toStdWString();
+        const std::wstring widePath = realPath.toStdWString();
         if (ma_decoder_init_file_w(widePath.c_str(), &cfg, &m_decoder) != MA_SUCCESS) {
             return false;
         }
         m_initialized = true;
-        ma_uint64 len = 0;
-        if (ma_decoder_get_length_in_pcm_frames(&m_decoder, &len) == MA_SUCCESS) {
-            m_totalFrames = len;
+
+        ma_uint64 fileLen = 0;
+        if (ma_decoder_get_length_in_pcm_frames(&m_decoder, &fileLen) != MA_SUCCESS) {
+            fileLen = 0;
         }
+
+        const std::int64_t clampedStartMs = std::max<std::int64_t>(0, cueStartMs);
+        m_startFrame = static_cast<std::uint64_t>(
+            (clampedStartMs * static_cast<std::int64_t>(sampleRate)) / 1000LL
+        );
+        if (fileLen > 0 && m_startFrame > fileLen) {
+            m_startFrame = fileLen;
+        }
+
+        if (cueEndMs > clampedStartMs) {
+            m_endFrame = static_cast<std::uint64_t>(
+                (cueEndMs * static_cast<std::int64_t>(sampleRate)) / 1000LL
+            );
+            if (fileLen > 0 && m_endFrame > fileLen) {
+                m_endFrame = fileLen;
+            }
+            m_hasExplicitEnd = true;
+        } else {
+            m_endFrame = fileLen;
+            m_hasExplicitEnd = false;
+        }
+
+        if (m_startFrame > 0) {
+            if (ma_decoder_seek_to_pcm_frame(&m_decoder, m_startFrame) != MA_SUCCESS) {
+                ma_decoder_uninit(&m_decoder);
+                m_initialized = false;
+                return false;
+            }
+        }
+
+        m_totalFrames = (m_endFrame > m_startFrame) ? (m_endFrame - m_startFrame) : 0ULL;
+        m_framesPlayed = 0;
         return true;
     }
 
@@ -140,10 +178,23 @@ public:
             isEof = true;
             return 0;
         }
+
+        std::uint32_t toRead = frameCount;
+        if (m_hasExplicitEnd) {
+            const std::uint64_t absPos = m_startFrame + m_framesPlayed;
+            if (absPos >= m_endFrame) {
+                isEof = true;
+                return 0;
+            }
+            const std::uint64_t remWindow = m_endFrame - absPos;
+            toRead = static_cast<std::uint32_t>(std::min<std::uint64_t>(frameCount, remWindow));
+        }
+
         ma_uint64 framesRead = 0;
-        ma_decoder_read_pcm_frames(&m_decoder, outInterleaved, frameCount, &framesRead);
+        ma_decoder_read_pcm_frames(&m_decoder, outInterleaved, toRead, &framesRead);
         m_framesPlayed += framesRead;
-        if (framesRead < frameCount) {
+
+        if (framesRead < toRead || (m_hasExplicitEnd && (m_startFrame + m_framesPlayed) >= m_endFrame)) {
             isEof = true;
         }
         return static_cast<std::uint32_t>(framesRead);
@@ -154,7 +205,7 @@ public:
             return false;
         }
         const std::uint64_t clamped = m_totalFrames > 0 ? std::min(frameIndex, m_totalFrames) : frameIndex;
-        if (ma_decoder_seek_to_pcm_frame(&m_decoder, clamped) != MA_SUCCESS) {
+        if (ma_decoder_seek_to_pcm_frame(&m_decoder, m_startFrame + clamped) != MA_SUCCESS) {
             return false;
         }
         m_framesPlayed = clamped;
@@ -164,6 +215,9 @@ public:
 private:
     ma_decoder m_decoder{};
     bool m_initialized = false;
+    bool m_hasExplicitEnd = false;
+    std::uint64_t m_startFrame = 0;
+    std::uint64_t m_endFrame = 0;
     std::uint64_t m_totalFrames = 0;
     std::uint64_t m_framesPlayed = 0;
 };
@@ -525,18 +579,22 @@ std::unique_ptr<IAudioTrackSource> GaplessAudioEngine::openTrackSource(const cor
         }
     }
 
+    const QString realPath = core::realAudioFilePath(track.filePath);
+
     auto fileSource = std::make_unique<FileTrackSource>();
-    if (fileSource->open(track.filePath, kOutputSampleRate, kOutputChannels)) {
+    if (fileSource->open(realPath, kOutputSampleRate, kOutputChannels, track.cueStartMs, track.cueEndMs)) {
         return fileSource;
     }
 
-    // Fallback to universal decoder chain (Windows Media Foundation -> FFmpeg pipe)
+    // Fallback to universal decoder chain (In-Process FFmpeg -> Windows Media Foundation -> FFmpeg pipe)
     // supporting ALAC/AAC (.m4a), WMA, OGG, Opus, APE, WavPack, AIFF, DSD (.dsf/.dff), MKA, WEBM, etc.
-    return openUniversalTrackSource(track.filePath,
+    return openUniversalTrackSource(realPath,
                                     kOutputSampleRate,
                                     kOutputChannels,
                                     track.durationMs,
-                                    startImmediately);
+                                    startImmediately,
+                                    track.cueStartMs,
+                                    track.cueEndMs);
 }
 
 void GaplessAudioEngine::preloadNextSourceLocked() {
@@ -544,8 +602,15 @@ void GaplessAudioEngine::preloadNextSourceLocked() {
     m_nextPreloadArmed = false;
     const int nextIdx = m_currentIndex.load(std::memory_order_relaxed) + 1;
     if (nextIdx >= 0 && nextIdx < m_queue.size()) {
-        // Lazy pre-roll: startImmediately = false so optical drives don't fight the current track's laser head
+        // Lazy pre-roll: startImmediately = false so optical drives don't fight the current track's laser head.
+        // If current track is already within the lazy pre-roll window (< 6s remaining), arm immediately off-callback.
         m_nextSource = openTrackSource(m_queue[nextIdx], false);
+        const std::uint64_t curPos = m_currentFramePos.load(std::memory_order_relaxed);
+        const std::uint64_t curTotal = m_currentTotalFrames.load(std::memory_order_relaxed);
+        if (m_nextSource && curTotal > 0 && (curPos + kLazyPrerollThresholdFrames >= curTotal)) {
+            m_nextPreloadArmed = true;
+            m_nextSource->armPreload();
+        }
     }
 }
 
@@ -927,7 +992,8 @@ void GaplessAudioEngine::renderPrimaryAudio(float* output, std::uint32_t frameCo
                     m_retiredSource = std::move(m_currentSource);
                     m_currentSource = std::move(m_nextSource);
                     m_nextPreloadArmed = false;
-                    m_currentSource->armPreload();
+                    // NOTE: Never call armPreload() inside the real-time WASAPI callback thread!
+                    // Preload is armed strictly in onPollTimer() / preloadNextSourceLocked() / openTrackSource().
                     m_currentIndex.fetch_add(1, std::memory_order_acq_rel);
                     m_currentFramePos.store(0, std::memory_order_release);
                     m_currentTotalFrames.store(m_currentSource->totalFrames(), std::memory_order_release);
@@ -1088,6 +1154,11 @@ void GaplessAudioEngine::onPollTimer() {
         {
             std::lock_guard<std::mutex> lock(m_mutex);
             retired = std::move(m_retiredSource);
+            // Safely ensure the newly promoted current source is armed on the control thread
+            // (handles edge cases like seeking directly to the tail before lazy pre-roll ran).
+            if (m_currentSource) {
+                m_currentSource->armPreload();
+            }
             preloadNextSourceLocked();
         }
         retired.reset();

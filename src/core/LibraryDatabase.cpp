@@ -11,7 +11,35 @@
 #include <QSqlQuery>
 #include <QVariant>
 
+#include <algorithm>
+
 namespace core {
+
+namespace {
+
+AlbumInfo readAlbumRow(const QSqlQuery& q) {
+    AlbumInfo a;
+    a.id = q.value(0).toLongLong();
+    a.title = q.value(1).toString();
+    a.artist = q.value(2).toString();
+    a.year = q.value(3).toInt();
+    a.folderPath = q.value(4).toString();
+    a.coverPath = q.value(5).toString();
+    a.accentColor = q.value(6).toString();
+    a.secondaryColor = q.value(7).toString();
+    a.highlightColor = q.value(8).toString();
+    a.ambientColor = q.value(9).toString();
+    a.isFavorite = q.value(10).toInt() != 0;
+    a.sourceType = q.value(11).toString();
+    a.trackCount = q.value(12).toInt();
+    a.totalDurationMs = q.value(13).toLongLong();
+    a.addedAt = q.value(14).toLongLong();
+    a.userEdited = q.value(15).toInt() != 0;
+    a.coverRev = q.value(16).toInt();
+    return a;
+}
+
+} // namespace
 
 LibraryDatabase::LibraryDatabase(const QString& dbPath)
     : m_dbPath(dbPath)
@@ -47,7 +75,12 @@ bool LibraryDatabase::ensureColumnExists(QSqlDatabase& db,
         }
     }
     QSqlQuery alter(db);
-    return alter.exec(QStringLiteral("ALTER TABLE %1 ADD COLUMN %2 %3;").arg(table, column, columnDef));
+    if (alter.exec(QStringLiteral("ALTER TABLE %1 ADD COLUMN %2 %3;").arg(table, column, columnDef))) {
+        return true;
+    }
+    // Gracefully ignore duplicate column name error in concurrent/retry upgrade cases
+    const QString err = alter.lastError().text();
+    return err.contains(QStringLiteral("duplicate column"), Qt::CaseInsensitive);
 }
 
 bool LibraryDatabase::initialize() {
@@ -82,7 +115,9 @@ bool LibraryDatabase::initialize() {
             source_type TEXT DEFAULT 'local',
             track_count INTEGER DEFAULT 0,
             total_duration_ms INTEGER DEFAULT 0,
-            added_at INTEGER DEFAULT 0
+            added_at INTEGER DEFAULT 0,
+            user_edited INTEGER DEFAULT 0,
+            cover_rev INTEGER DEFAULT 0
         );
     )"));
 
@@ -101,6 +136,11 @@ bool LibraryDatabase::initialize() {
             codec TEXT DEFAULT '',
             is_loved INTEGER DEFAULT 0,
             lyric_offset_ms INTEGER DEFAULT 0,
+            cue_start_ms INTEGER DEFAULT 0,
+            cue_end_ms INTEGER DEFAULT 0,
+            cue_sheet_path TEXT DEFAULT '',
+            file_mtime INTEGER DEFAULT 0,
+            lyric_override_path TEXT DEFAULT '',
             FOREIGN KEY(album_id) REFERENCES albums(id) ON DELETE CASCADE
         );
     )"));
@@ -112,23 +152,37 @@ bool LibraryDatabase::initialize() {
         );
     )"));
 
-    // Backward-compatible V0.1 -> V0.2 schema migrations
+    // Backward-compatible V0.1 -> V0.2 -> V1.0 schema migrations
     const bool m1 = ensureColumnExists(db, QStringLiteral("albums"), QStringLiteral("secondary_color"), QStringLiteral("TEXT DEFAULT ''"));
     const bool m2 = ensureColumnExists(db, QStringLiteral("albums"), QStringLiteral("highlight_color"), QStringLiteral("TEXT DEFAULT ''"));
     const bool m3 = ensureColumnExists(db, QStringLiteral("tracks"), QStringLiteral("lyric_offset_ms"), QStringLiteral("INTEGER DEFAULT 0"));
+    const bool m4 = ensureColumnExists(db, QStringLiteral("albums"), QStringLiteral("user_edited"), QStringLiteral("INTEGER DEFAULT 0"));
+    const bool m5 = ensureColumnExists(db, QStringLiteral("albums"), QStringLiteral("cover_rev"), QStringLiteral("INTEGER DEFAULT 0"));
+    const bool m6 = ensureColumnExists(db, QStringLiteral("tracks"), QStringLiteral("cue_start_ms"), QStringLiteral("INTEGER DEFAULT 0"));
+    const bool m7 = ensureColumnExists(db, QStringLiteral("tracks"), QStringLiteral("cue_end_ms"), QStringLiteral("INTEGER DEFAULT 0"));
+    const bool m8 = ensureColumnExists(db, QStringLiteral("tracks"), QStringLiteral("cue_sheet_path"), QStringLiteral("TEXT DEFAULT ''"));
+    const bool m9 = ensureColumnExists(db, QStringLiteral("tracks"), QStringLiteral("file_mtime"), QStringLiteral("INTEGER DEFAULT 0"));
+    const bool m10 = ensureColumnExists(db, QStringLiteral("tracks"), QStringLiteral("lyric_override_path"), QStringLiteral("TEXT DEFAULT ''"));
 
     q.exec(QStringLiteral("CREATE INDEX IF NOT EXISTS idx_tracks_album ON tracks(album_id, disc_number, track_number);"));
-    return ok1 && ok2 && ok3 && m1 && m2 && m3;
+    return ok1 && ok2 && ok3 && m1 && m2 && m3 && m4 && m5 && m6 && m7 && m8 && m9 && m10;
 }
 
 std::int64_t LibraryDatabase::upsertAlbum(const AlbumInfo& album) {
     QMutexLocker locker(&m_mutex);
     QSqlQuery q(database());
 
-    q.prepare(QStringLiteral("SELECT id FROM albums WHERE folder_path = :folder"));
+    q.prepare(QStringLiteral("SELECT id, user_edited FROM albums WHERE folder_path = :folder"));
     q.bindValue(QStringLiteral(":folder"), album.folderPath);
     if (q.exec() && q.next()) {
         const std::int64_t existingId = q.value(0).toLongLong();
+        const bool existingUserEdited = q.value(1).toInt() != 0;
+
+        // Preserve user-edited metadata, cover, cover_rev, and palette during normal scans
+        if (existingUserEdited) {
+            return existingId;
+        }
+
         QSqlQuery upd(database());
         upd.prepare(QStringLiteral(R"(
             UPDATE albums
@@ -160,12 +214,12 @@ std::int64_t LibraryDatabase::upsertAlbum(const AlbumInfo& album) {
         INSERT INTO albums (
             title, artist, year, folder_path, cover_path,
             accent_color, secondary_color, highlight_color, ambient_color,
-            is_favorite, source_type, added_at
+            is_favorite, source_type, added_at, user_edited, cover_rev
         )
         VALUES (
             :title, :artist, :year, :folder, :cover,
             :accent, :secondary, :highlight, :ambient,
-            :fav, :src, :added
+            :fav, :src, :added, :edited, :rev
         )
     )"));
     ins.bindValue(QStringLiteral(":title"), album.title);
@@ -180,6 +234,8 @@ std::int64_t LibraryDatabase::upsertAlbum(const AlbumInfo& album) {
     ins.bindValue(QStringLiteral(":fav"), album.isFavorite ? 1 : 0);
     ins.bindValue(QStringLiteral(":src"), album.sourceType);
     ins.bindValue(QStringLiteral(":added"), static_cast<qint64>(QDateTime::currentSecsSinceEpoch()));
+    ins.bindValue(QStringLiteral(":edited"), album.userEdited ? 1 : 0);
+    ins.bindValue(QStringLiteral(":rev"), album.coverRev);
     if (!ins.exec()) {
         return 0;
     }
@@ -190,8 +246,16 @@ bool LibraryDatabase::upsertTrack(const TrackInfo& track) {
     QMutexLocker locker(&m_mutex);
     QSqlQuery q(database());
     q.prepare(QStringLiteral(R"(
-        INSERT INTO tracks (album_id, disc_number, track_number, title, artist, file_path, duration_ms, sample_rate, bit_depth, codec)
-        VALUES (:album_id, :disc, :num, :title, :artist, :path, :dur, :sr, :bd, :codec)
+        INSERT INTO tracks (
+            album_id, disc_number, track_number, title, artist, file_path,
+            duration_ms, sample_rate, bit_depth, codec,
+            cue_start_ms, cue_end_ms, cue_sheet_path, file_mtime, lyric_override_path
+        )
+        VALUES (
+            :album_id, :disc, :num, :title, :artist, :path,
+            :dur, :sr, :bd, :codec,
+            :cue_start, :cue_end, :cue_sheet, :mtime, :lyric_override
+        )
         ON CONFLICT(file_path) DO UPDATE SET
             album_id = excluded.album_id,
             disc_number = excluded.disc_number,
@@ -201,7 +265,15 @@ bool LibraryDatabase::upsertTrack(const TrackInfo& track) {
             duration_ms = excluded.duration_ms,
             sample_rate = excluded.sample_rate,
             bit_depth = excluded.bit_depth,
-            codec = excluded.codec
+            codec = excluded.codec,
+            cue_start_ms = excluded.cue_start_ms,
+            cue_end_ms = excluded.cue_end_ms,
+            cue_sheet_path = excluded.cue_sheet_path,
+            file_mtime = excluded.file_mtime,
+            lyric_override_path = CASE
+                WHEN excluded.lyric_override_path != '' THEN excluded.lyric_override_path
+                ELSE tracks.lyric_override_path
+            END
     )"));
     q.bindValue(QStringLiteral(":album_id"), static_cast<qint64>(track.albumId));
     q.bindValue(QStringLiteral(":disc"), track.discNumber);
@@ -213,6 +285,19 @@ bool LibraryDatabase::upsertTrack(const TrackInfo& track) {
     q.bindValue(QStringLiteral(":sr"), track.sampleRate);
     q.bindValue(QStringLiteral(":bd"), track.bitDepth);
     q.bindValue(QStringLiteral(":codec"), track.codec);
+    q.bindValue(QStringLiteral(":cue_start"), static_cast<qint64>(track.cueStartMs));
+    q.bindValue(QStringLiteral(":cue_end"), static_cast<qint64>(track.cueEndMs));
+    q.bindValue(QStringLiteral(":cue_sheet"), track.cueSheetPath);
+    q.bindValue(QStringLiteral(":mtime"), static_cast<qint64>(track.fileMtime));
+    q.bindValue(QStringLiteral(":lyric_override"), track.lyricOverridePath);
+    return q.exec();
+}
+
+bool LibraryDatabase::deleteTrackByFilePath(const QString& filePath) {
+    QMutexLocker locker(&m_mutex);
+    QSqlQuery q(database());
+    q.prepare(QStringLiteral("DELETE FROM tracks WHERE file_path = :path"));
+    q.bindValue(QStringLiteral(":path"), filePath);
     return q.exec();
 }
 
@@ -236,7 +321,8 @@ QVector<AlbumInfo> LibraryDatabase::loadAllAlbums() const {
     if (!q.exec(QStringLiteral(R"(
         SELECT id, title, artist, year, folder_path, cover_path,
                accent_color, secondary_color, highlight_color, ambient_color,
-               is_favorite, source_type, track_count, total_duration_ms, added_at
+               is_favorite, source_type, track_count, total_duration_ms, added_at,
+               user_edited, cover_rev
           FROM albums
          WHERE track_count > 0
          ORDER BY is_favorite DESC, year DESC, title COLLATE NOCASE ASC
@@ -245,23 +331,40 @@ QVector<AlbumInfo> LibraryDatabase::loadAllAlbums() const {
     }
 
     while (q.next()) {
-        AlbumInfo a;
-        a.id = q.value(0).toLongLong();
-        a.title = q.value(1).toString();
-        a.artist = q.value(2).toString();
-        a.year = q.value(3).toInt();
-        a.folderPath = q.value(4).toString();
-        a.coverPath = q.value(5).toString();
-        a.accentColor = q.value(6).toString();
-        a.secondaryColor = q.value(7).toString();
-        a.highlightColor = q.value(8).toString();
-        a.ambientColor = q.value(9).toString();
-        a.isFavorite = q.value(10).toInt() != 0;
-        a.sourceType = q.value(11).toString();
-        a.trackCount = q.value(12).toInt();
-        a.totalDurationMs = q.value(13).toLongLong();
-        a.addedAt = q.value(14).toLongLong();
-        result.push_back(std::move(a));
+        result.push_back(readAlbumRow(q));
+    }
+    return result;
+}
+
+QVector<AlbumInfo> LibraryDatabase::loadAlbumsNeedingEnrichment() const {
+    QMutexLocker locker(&m_mutex);
+    QVector<AlbumInfo> result;
+    QSqlQuery q(database());
+    if (!q.exec(QStringLiteral(R"(
+        SELECT id, title, artist, year, folder_path, cover_path,
+               accent_color, secondary_color, highlight_color, ambient_color,
+               is_favorite, source_type, track_count, total_duration_ms, added_at,
+               user_edited, cover_rev
+          FROM albums
+         WHERE track_count > 0
+           AND (
+                cover_path = ''
+             OR year <= 0
+             OR artist = ''
+             OR artist = '未知歌手'
+             OR LOWER(artist) = 'unknown artist'
+             OR LOWER(artist) = 'unknown'
+             OR title = ''
+             OR title = '未命名专辑'
+             OR LOWER(title) = 'unknown album'
+           )
+         ORDER BY added_at DESC, id ASC
+    )"))) {
+        return result;
+    }
+
+    while (q.next()) {
+        result.push_back(readAlbumRow(q));
     }
     return result;
 }
@@ -273,27 +376,14 @@ AlbumInfo LibraryDatabase::loadAlbumById(std::int64_t albumId) const {
     q.prepare(QStringLiteral(R"(
         SELECT id, title, artist, year, folder_path, cover_path,
                accent_color, secondary_color, highlight_color, ambient_color,
-               is_favorite, source_type, track_count, total_duration_ms, added_at
+               is_favorite, source_type, track_count, total_duration_ms, added_at,
+               user_edited, cover_rev
           FROM albums
          WHERE id = :id
     )"));
     q.bindValue(QStringLiteral(":id"), static_cast<qint64>(albumId));
     if (q.exec() && q.next()) {
-        a.id = q.value(0).toLongLong();
-        a.title = q.value(1).toString();
-        a.artist = q.value(2).toString();
-        a.year = q.value(3).toInt();
-        a.folderPath = q.value(4).toString();
-        a.coverPath = q.value(5).toString();
-        a.accentColor = q.value(6).toString();
-        a.secondaryColor = q.value(7).toString();
-        a.highlightColor = q.value(8).toString();
-        a.ambientColor = q.value(9).toString();
-        a.isFavorite = q.value(10).toInt() != 0;
-        a.sourceType = q.value(11).toString();
-        a.trackCount = q.value(12).toInt();
-        a.totalDurationMs = q.value(13).toLongLong();
-        a.addedAt = q.value(14).toLongLong();
+        a = readAlbumRow(q);
     }
     return a;
 }
@@ -304,10 +394,11 @@ QVector<TrackInfo> LibraryDatabase::loadTracksForAlbum(std::int64_t albumId) con
     QSqlQuery q(database());
     q.prepare(QStringLiteral(R"(
         SELECT id, album_id, disc_number, track_number, title, artist, file_path,
-               duration_ms, sample_rate, bit_depth, codec, is_loved, lyric_offset_ms
+               duration_ms, sample_rate, bit_depth, codec, is_loved, lyric_offset_ms,
+               cue_start_ms, cue_end_ms, cue_sheet_path, file_mtime, lyric_override_path
           FROM tracks
          WHERE album_id = :id
-         ORDER BY disc_number ASC, track_number ASC, file_path COLLATE NOCASE ASC
+         ORDER BY disc_number ASC, track_number ASC, cue_start_ms ASC, file_path COLLATE NOCASE ASC
     )"));
     q.bindValue(QStringLiteral(":id"), static_cast<qint64>(albumId));
     if (!q.exec()) {
@@ -329,9 +420,31 @@ QVector<TrackInfo> LibraryDatabase::loadTracksForAlbum(std::int64_t albumId) con
         t.codec = q.value(10).toString();
         t.isLoved = q.value(11).toInt() != 0;
         t.lyricOffsetMs = q.value(12).toInt();
+        t.cueStartMs = q.value(13).toLongLong();
+        t.cueEndMs = q.value(14).toLongLong();
+        t.cueSheetPath = q.value(15).toString();
+        t.fileMtime = q.value(16).toLongLong();
+        t.lyricOverridePath = q.value(17).toString();
         result.push_back(std::move(t));
     }
     return result;
+}
+
+QHash<QString, std::pair<QString, std::int64_t>> LibraryDatabase::loadTrackFolderMtimeMap() const {
+    QMutexLocker locker(&m_mutex);
+    QHash<QString, std::pair<QString, std::int64_t>> map;
+    QSqlQuery q(database());
+    if (!q.exec(QStringLiteral(R"(
+        SELECT t.file_path, a.folder_path, t.file_mtime
+          FROM tracks t
+          JOIN albums a ON a.id = t.album_id
+    )"))) {
+        return map;
+    }
+    while (q.next()) {
+        map.insert(q.value(0).toString(), {q.value(1).toString(), q.value(2).toLongLong()});
+    }
+    return map;
 }
 
 bool LibraryDatabase::setAlbumFavorite(std::int64_t albumId, bool isFavorite) {
@@ -371,11 +484,79 @@ bool LibraryDatabase::updateAlbumPalette(std::int64_t albumId, const AlbumPalett
     return q.exec();
 }
 
+bool LibraryDatabase::updateAlbumMetadata(std::int64_t albumId,
+                                          const QString& title,
+                                          const QString& artist,
+                                          int year,
+                                          const QString& coverPath,
+                                          const AlbumPalette& pal,
+                                          bool markUserEdited) {
+    QMutexLocker locker(&m_mutex);
+    QSqlQuery q(database());
+    q.prepare(QStringLiteral(R"(
+        UPDATE albums
+           SET title = CASE WHEN :title != '' THEN :title ELSE title END,
+               artist = CASE WHEN :artist != '' THEN :artist ELSE artist END,
+               year = :year,
+               cover_path = CASE WHEN :cover != '' THEN :cover ELSE cover_path END,
+               accent_color = CASE WHEN :accent != '' THEN :accent ELSE accent_color END,
+               secondary_color = CASE WHEN :secondary != '' THEN :secondary ELSE secondary_color END,
+               highlight_color = CASE WHEN :highlight != '' THEN :highlight ELSE highlight_color END,
+               ambient_color = CASE WHEN :ambient != '' THEN :ambient ELSE ambient_color END,
+               cover_rev = cover_rev + 1,
+               user_edited = CASE WHEN :mark_edited != 0 THEN 1 ELSE user_edited END
+         WHERE id = :id
+    )"));
+    q.bindValue(QStringLiteral(":title"), title);
+    q.bindValue(QStringLiteral(":artist"), artist);
+    q.bindValue(QStringLiteral(":year"), year);
+    q.bindValue(QStringLiteral(":cover"), coverPath);
+    q.bindValue(QStringLiteral(":accent"), pal.accentHex);
+    q.bindValue(QStringLiteral(":secondary"), pal.secondaryHex);
+    q.bindValue(QStringLiteral(":highlight"), pal.highlightHex);
+    q.bindValue(QStringLiteral(":ambient"), pal.ambientHex);
+    q.bindValue(QStringLiteral(":mark_edited"), markUserEdited ? 1 : 0);
+    q.bindValue(QStringLiteral(":id"), static_cast<qint64>(albumId));
+    return q.exec();
+}
+
+bool LibraryDatabase::updateTrackMetadata(std::int64_t trackId,
+                                          const QString& title,
+                                          const QString& artist,
+                                          int discNumber,
+                                          int trackNumber) {
+    QMutexLocker locker(&m_mutex);
+    QSqlQuery q(database());
+    q.prepare(QStringLiteral(R"(
+        UPDATE tracks
+           SET title = :title,
+               artist = :artist,
+               disc_number = :disc,
+               track_number = :num
+         WHERE id = :id
+    )"));
+    q.bindValue(QStringLiteral(":title"), title);
+    q.bindValue(QStringLiteral(":artist"), artist);
+    q.bindValue(QStringLiteral(":disc"), std::max(1, discNumber));
+    q.bindValue(QStringLiteral(":num"), std::max(0, trackNumber));
+    q.bindValue(QStringLiteral(":id"), static_cast<qint64>(trackId));
+    return q.exec();
+}
+
 bool LibraryDatabase::setTrackLyricOffset(std::int64_t trackId, int offsetMs) {
     QMutexLocker locker(&m_mutex);
     QSqlQuery q(database());
     q.prepare(QStringLiteral("UPDATE tracks SET lyric_offset_ms = :offset WHERE id = :id"));
     q.bindValue(QStringLiteral(":offset"), offsetMs);
+    q.bindValue(QStringLiteral(":id"), static_cast<qint64>(trackId));
+    return q.exec();
+}
+
+bool LibraryDatabase::setTrackLyricOverride(std::int64_t trackId, const QString& lyricPath) {
+    QMutexLocker locker(&m_mutex);
+    QSqlQuery q(database());
+    q.prepare(QStringLiteral("UPDATE tracks SET lyric_override_path = :path WHERE id = :id"));
+    q.bindValue(QStringLiteral(":path"), lyricPath);
     q.bindValue(QStringLiteral(":id"), static_cast<qint64>(trackId));
     return q.exec();
 }
@@ -484,6 +665,14 @@ UiPreferences LibraryDatabase::loadUiPreferences() const {
             } else {
                 prefs.themeId = QStringLiteral("classic");
             }
+            prefs.lyricBlurEnabled = obj.value(QStringLiteral("lyricBlurEnabled")).toBool(true);
+            prefs.writeTagsToFiles = obj.value(QStringLiteral("writeTagsToFiles")).toBool(true);
+            const QString zhMode = obj.value(QStringLiteral("lyricChineseMode")).toString(QStringLiteral("original"));
+            if (zhMode == QStringLiteral("simplified") || zhMode == QStringLiteral("traditional")) {
+                prefs.lyricChineseMode = zhMode;
+            } else {
+                prefs.lyricChineseMode = QStringLiteral("original");
+            }
         }
     }
     return prefs;
@@ -502,6 +691,9 @@ bool LibraryDatabase::saveUiPreferences(const UiPreferences& prefs) {
     obj.insert(QStringLiteral("albumViewMode"), prefs.albumViewMode);
     obj.insert(QStringLiteral("detailTrackLayout"), prefs.detailTrackLayout);
     obj.insert(QStringLiteral("themeId"), prefs.themeId);
+    obj.insert(QStringLiteral("lyricBlurEnabled"), prefs.lyricBlurEnabled);
+    obj.insert(QStringLiteral("writeTagsToFiles"), prefs.writeTagsToFiles);
+    obj.insert(QStringLiteral("lyricChineseMode"), prefs.lyricChineseMode);
 
     QMutexLocker locker(&m_mutex);
     QSqlQuery q(database());

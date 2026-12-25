@@ -1,10 +1,13 @@
 import QtQuick
 import QtQuick.Effects
+import "../theme"
 
 // Unified 3D physical CD entity powering BOTH the Bookshelf Spine view and the Flat Cover Grid view,
 // as well as the dedicated Physical Optical Drive Disc slot with 4-stage insertion & reverse ejection.
 Item {
     id: root
+
+    property var themeSpec: Theme.spec(appController.themeId)
 
     required property var albumId
     required property string title
@@ -17,7 +20,7 @@ Item {
     property int itemIndex: 0
     property string viewMode: "shelf" // "shelf" | "grid"
 
-    // V0.4 Physical CD, Hover Disc-Peek & Active-Playback Resting-Case properties
+    // Physical CD, Hover Disc-Peek & Active-Playback Resting-Case properties
     property bool isPhysicalCd: false
     property int insertSequence: 0
     property bool ejecting: false
@@ -33,6 +36,11 @@ Item {
     signal shelfHoverChanged(bool hovered)
     signal gridHoverChanged(bool hovered)
 
+    function smoothstep(edge0, edge1, x) {
+        var t = Math.max(0.0, Math.min(1.0, (x - edge0) / (edge1 - edge0)))
+        return t * t * (3.0 - 2.0 * t)
+    }
+
     function getHeroWindowRect() {
         var pt = coverLeaf.mapToItem(null, 0, 0)
         return { x: pt.x, y: pt.y, size: root.currentCoverSize }
@@ -47,9 +55,39 @@ Item {
         root.opened(root.albumId, getHeroWindowRect())
     }
 
+    readonly property bool lightSurface: Boolean(themeSpec && themeSpec.isLight)
+    readonly property color resolvedAccent: accentColor !== "" ? accentColor : (themeSpec ? themeSpec.accentSoft : "#8CC4FF")
+
     readonly property bool isGrid: viewMode === "grid"
     readonly property bool rawHovered: isGrid ? gridHoverHandler.hovered : shelfHoverHandler.hovered
-    readonly property bool shelfExpanded: !isGrid && (rawHovered || introForceFront || ejecting)
+
+    // 55 ms shelf hover debounce (eliminates jitter when brushing across a row of spines!)
+    property bool shelfHoveredDebounced: false
+    Timer {
+        id: shelfHoverTimer
+        interval: 55
+        repeat: false
+        onTriggered: {
+            if (!root.isGrid && shelfHoverHandler.hovered && !root.ejecting) {
+                root.shelfHoveredDebounced = true
+            }
+        }
+    }
+
+    Connections {
+        target: shelfHoverHandler
+        function onHoveredChanged() {
+            if (root.isGrid) return
+            if (shelfHoverHandler.hovered && !root.ejecting) {
+                shelfHoverTimer.restart()
+            } else {
+                shelfHoverTimer.stop()
+                root.shelfHoveredDebounced = false
+            }
+        }
+    }
+
+    readonly property bool shelfExpanded: !isGrid && (shelfHoveredDebounced || introForceFront || ejecting)
 
     // 45 ms debounce in grid mode so brushing across covers never jitters or flashes discs
     property bool gridHoveredDebounced: false
@@ -78,6 +116,8 @@ Item {
     }
 
     onIsGridChanged: {
+        shelfHoverTimer.stop()
+        shelfHoveredDebounced = false
         gridHoverTimer.stop()
         gridHoveredDebounced = false
         shelfCloseDelay.stop()
@@ -90,7 +130,7 @@ Item {
     property bool shelfOpenGoal: false
     Timer {
         id: shelfCloseDelay
-        interval: 105
+        interval: 115
         repeat: false
         onTriggered: {
             if (!root.shelfExpanded) {
@@ -144,23 +184,19 @@ Item {
     SequentialAnimation {
         id: insertRitualAnim
 
-        // Stage 1: 3D jewel case materializes facing forward with disc ready on the right
         ParallelAnimation {
             NumberAnimation { target: root; property: "introOpacity"; from: 0.0; to: 1.0; duration: 260; easing.type: Easing.OutCubic }
             NumberAnimation { target: root; property: "introOffsetY"; from: 14.0; to: 0.0; duration: 280; easing.type: Easing.OutCubic }
         }
 
-        // Stage 2: Metallic disc glides smoothly into the sleeve + tactile -2.5px bottom micro-recoil
         NumberAnimation { target: root; property: "introDiscSlide"; from: 1.0; to: 0.0; duration: 380; easing.type: Easing.OutCubic }
         SequentialAnimation {
             NumberAnimation { target: root; property: "caseRecoilY"; to: -2.5; duration: 75; easing.type: Easing.OutQuad }
             NumberAnimation { target: root; property: "caseRecoilY"; to: 0.0; duration: 135; easing.type: Easing.OutCubic }
         }
 
-        // Stage 3: Cover metadata softly settles
         NumberAnimation { target: root; property: "metaReveal"; to: 1.0; duration: 240; easing.type: Easing.OutCubic }
 
-        // Stage 4: Release front lock -> in shelf mode, gently turns back to +72 deg spine stance
         PauseAnimation { duration: 120 }
         ScriptAction { script: root.introForceFront = false }
     }
@@ -179,16 +215,23 @@ Item {
         NumberAnimation { duration: 380; easing.type: Easing.OutCubic }
     }
 
-    // Hover / ritual disc peek progress (0 = tucked inside case, 1 = 44% exposed to the right)
-    readonly property bool wantHoverDiscPeek: !ejecting && !introForceFront && (
-                                                  (isGrid && gridHoveredDebounced) ||
-                                                  (!isGrid && shelfExpanded && openProgress > 0.62)
-                                              )
-    property real hoverDiscProgress: wantHoverDiscPeek ? 1.0 : 0.0
-    Behavior on hoverDiscProgress {
+    // Continuous disc peek mapping in shelf mode: smoothstep(0.32..0.96, openProgress)
+    // gated smoothly on hover exit so disc retracts cleanly before the cover swings shut.
+    property real shelfPeekGate: (!isGrid && shelfExpanded && !ejecting && !introForceFront) ? 1.0 : 0.0
+    Behavior on shelfPeekGate {
         NumberAnimation {
-            duration: root.wantHoverDiscPeek ? 310 : 155
-            easing.type: root.wantHoverDiscPeek ? Easing.OutCubic : Easing.InOutQuad
+            duration: root.shelfExpanded ? 160 : 140
+            easing.type: Easing.InOutCubic
+        }
+    }
+    readonly property real shelfContinuousDiscPeek: smoothstep(0.32, 0.96, openProgress) * shelfPeekGate
+
+    // Grid mode disc peek progress
+    property real gridDiscProgress: (isGrid && gridHoveredDebounced && !ejecting && !introForceFront) ? 1.0 : 0.0
+    Behavior on gridDiscProgress {
+        NumberAnimation {
+            duration: root.gridHoveredDebounced ? 310 : 155
+            easing.type: root.gridHoveredDebounced ? Easing.OutCubic : Easing.InOutQuad
         }
     }
 
@@ -197,7 +240,11 @@ Item {
         NumberAnimation { duration: 340; easing.type: Easing.InOutCubic }
     }
 
-    readonly property real effectiveDiscSlide: Math.max(hoverDiscProgress, introDiscSlide, ejectProgress * 1.12)
+    readonly property real effectiveDiscSlide: Math.max(
+                                                   isGrid ? gridDiscProgress : shelfContinuousDiscPeek,
+                                                   introDiscSlide,
+                                                   ejectProgress * 1.12
+                                               )
 
     // Fixed cover size in flat grid mode (172x172) so horizontal window resizing NEVER jitters covers!
     readonly property int spineWidth: 32
@@ -207,7 +254,7 @@ Item {
     readonly property real discDiameter: currentCoverSize * 0.915
 
     // Temporarily resting physical case state on the bookshelf while its disc plays in the deck:
-    // stands subtly proud (-7px lifted, slightly turned forward 8 deg, gently elevated scale)
+    // stands subtly proud (-7px lifted, slightly turned forward 9 deg, gently elevated scale)
     readonly property bool restingOutOnShelf: root.isCurrentlyPlaying && !root.isGrid && !root.shelfExpanded && !root.introForceFront && !root.ejecting
     property real restingProgress: restingOutOnShelf ? 1.0 : 0.0
     Behavior on restingProgress {
@@ -251,39 +298,107 @@ Item {
         enabled: !root.isGrid
     }
 
-    // Subtle feathered contact shadow beneath the CD case in shelf mode
+    // =========================================================================
+    // AMBIENT SHELF BOUNCE LIGHT (generously padded so blur fades to 0 with zero edge clip)
+    // =========================================================================
     Item {
-        x: Math.round(6 + root.openProgress * 6 + root.edgeShiftX)
-        y: root.shelfCoverSize - 3
-        width: Math.round(34 + root.openProgress * 144)
-        height: 8
-        opacity: (1.0 - root.gridProgress) * (0.34 + root.openProgress * 0.14)
-        visible: opacity > 0.01
+        id: shelfBounceGlow
+        visible: !root.isGrid && root.isCurrentlyPlaying && opacity > 0.01
+        x: Math.round(-48 + root.edgeShiftX * root.openProgress)
+        y: root.shelfCoverSize - 40
+        width: Math.round(144 + root.openProgress * 124)
+        height: 86
+        opacity: (1.0 - root.gridProgress) * (root.lightSurface ? 0.24 : 0.40)
 
-        Rectangle {
-            id: softShadowCore
-            anchors.centerIn: parent
-            width: parent.width - 8
-            height: 3
-            radius: 1.5
-            color: "#000000"
+        property real breath: 1.0
+        SequentialAnimation on breath {
+            running: root.isActivelyPlayingAudio && root.visible && !root.isGrid
+            loops: Animation.Infinite
+            NumberAnimation { to: 0.62; duration: 1500; easing.type: Easing.InOutSine }
+            NumberAnimation { to: 1.00; duration: 1500; easing.type: Easing.InOutSine }
+        }
+
+        Item {
+            id: bounceStage
+            anchors.fill: parent
             visible: false
             layer.enabled: true
+
+            Rectangle {
+                anchors.centerIn: parent
+                width: Math.max(24, parent.width - 102)
+                height: 6
+                radius: 3
+                color: root.resolvedAccent
+            }
         }
 
         MultiEffect {
             anchors.fill: parent
-            source: softShadowCore
+            source: bounceStage
             blurEnabled: true
-            blurMax: 16
+            blurMax: 24
             blur: 0.85
+            opacity: shelfBounceGlow.breath
+        }
+    }
+
+    // =========================================================================
+    // EXPANDED 28px FEATHERED CONTACT SHADOW + 2px SHELF MICRO-REFLECTION
+    // =========================================================================
+    Item {
+        x: Math.round(-8 + root.openProgress * 4 + root.edgeShiftX * root.openProgress)
+        y: root.shelfCoverSize - 10
+        width: Math.round(62 + root.openProgress * 168)
+        height: 28
+        opacity: (1.0 - root.gridProgress) * (root.lightSurface ? (0.22 + root.openProgress * 0.10) : (0.44 + root.openProgress * 0.16))
+        visible: opacity > 0.01
+
+        Item {
+            id: softShadowStage
+            anchors.fill: parent
+            visible: false
+            layer.enabled: true
+
+            Rectangle {
+                anchors.centerIn: parent
+                width: Math.max(16, parent.width - 28)
+                height: 6
+                radius: 3
+                color: root.lightSurface ? "#52191612" : "#000000"
+            }
+        }
+
+        MultiEffect {
+            anchors.fill: parent
+            source: softShadowStage
+            blurEnabled: true
+            blurMax: 24
+            blur: 0.88
+        }
+    }
+
+    // Subtle 2px shelf micro-reflection sliver right under the resting jewel case
+    Rectangle {
+        x: Math.round(4 + root.openProgress * 8 + root.edgeShiftX * root.openProgress)
+        y: root.shelfCoverSize + 1
+        width: Math.round(30 + root.openProgress * 150)
+        height: 2
+        radius: 1
+        opacity: (1.0 - root.gridProgress) * (root.isCurrentlyPlaying ? 0.28 : (root.lightSurface ? 0.10 : 0.14))
+        visible: opacity > 0.01
+        gradient: Gradient {
+            orientation: Gradient.Horizontal
+            GradientStop { position: 0.00; color: "transparent" }
+            GradientStop { position: 0.25; color: root.isCurrentlyPlaying ? root.resolvedAccent : (root.lightSurface ? "#FFFFFF" : "#D4D8E2") }
+            GradientStop { position: 0.75; color: root.isCurrentlyPlaying ? root.resolvedAccent : (root.lightSurface ? "#FFFFFF" : "#D4D8E2") }
+            GradientStop { position: 1.00; color: "transparent" }
         }
     }
 
     // Rigid 3D CD Case Assembly + Behind-Cover Optical Disc
     Item {
         id: caseAssembly
-        // In grid mode: hover gently shifts card -12px left to give peeking disc visual breathing room
         readonly property real gridShiftLeft: (root.isGrid && root.gridHoveredDebounced) ? -12.0 : 0.0
         property real smoothGridShift: gridShiftLeft
         Behavior on smoothGridShift { NumberAnimation { duration: 260; easing.type: Easing.OutCubic } }
@@ -302,14 +417,11 @@ Item {
 
         // =====================================================================
         // 0. STATIC OPTICAL METALLIC DISC (sits BEHIND coverLeaf, slides out 44% to the right)
-        //    When this album is actively playing in the deck, renders as a delicate translucent
-        //    "disc currently in deck" silhouette to reinforce the empty-case-resting metaphor!
         // =====================================================================
         OpticalDiscArt {
             id: peekingDisc
             z: 0
             discSize: root.discDiameter
-            // Base centered behind cover; at slide=1.0, right edge protrudes 44% of disc diameter beyond cover right edge
             readonly property real hiddenX: root.spineWidth + (root.currentCoverSize - discSize) * 0.5
             readonly property real exposedX: root.spineWidth + root.currentCoverSize - discSize * 0.56
             x: hiddenX + (exposedX - hiddenX) * root.effectiveDiscSlide
@@ -343,97 +455,114 @@ Item {
                 angle: Math.max(0.0, (1.0 - root.openProgress) * 72.0 - root.restingProgress * 9.0)
             }
 
-            Rectangle {
-                id: coverMask
+            RoundedCoverArt {
                 anchors.fill: parent
+                themeSpec: root.themeSpec
+                sourceUrl: root.coverUrl
                 radius: 4 + 2 * root.gridProgress
-                visible: false
-                layer.enabled: true
-            }
-
-            Item {
-                id: coverSource
-                anchors.fill: parent
-                visible: false
-                layer.enabled: true
-
-                Rectangle {
-                    anchors.fill: parent
-                    color: root.isPhysicalCd ? "#242731" : "#2C2C2E"
-
-                    SvgIcon {
-                        anchors.centerIn: parent
-                        name: root.isPhysicalCd ? "disc" : "music-note"
-                        size: root.isPhysicalCd ? 44 : 38
-                        color: root.isPhysicalCd ? "#76C8E2FF" : "#58FFFFFF"
-                        visible: root.coverUrl === ""
-                    }
-                }
-
-                Image {
-                    id: coverImg
-                    anchors.fill: parent
-                    source: root.coverUrl
-                    fillMode: Image.PreserveAspectCrop
-                    asynchronous: false
-                    cache: false
-                    mipmap: true
-                    smooth: true
-                    sourceSize: Qt.size(384, 384)
-                    opacity: (root.coverUrl !== "" && status === Image.Ready) ? 1.0 : 0.0
-                    onStatusChanged: {
-                        if (status === Image.Ready) {
-                            coverSource.layer.enabled = false
-                            coverSource.layer.enabled = true
-                        }
-                    }
-                }
-            }
-
-            MultiEffect {
-                anchors.fill: parent
-                source: coverSource
-                maskEnabled: true
-                maskSource: coverMask
+                fallbackColor: root.isPhysicalCd
+                               ? (root.lightSurface ? "#DCE2EC" : "#242731")
+                               : (root.lightSurface ? "#E4DFD6" : "#2C2C2E")
+                fallbackIcon: root.isPhysicalCd ? "disc" : "music-note"
+                fallbackIconSize: root.isPhysicalCd ? 44 : 38
+                fallbackIconColor: root.isPhysicalCd
+                                   ? (root.lightSurface ? "#78326090" : "#76C8E2FF")
+                                   : (root.lightSurface ? "#5A191A1E" : "#58FFFFFF")
+                decodeSize: 384
                 shadowEnabled: root.shelfExpanded || (root.isGrid && root.gridHoveredDebounced)
-                shadowColor: "#66000000"
-                shadowBlur: 0.55
-                shadowVerticalOffset: 6
+                shadowBlur: 0.56
+                shadowVerticalOffset: 8
             }
 
-            // Translucent jewel-case left hinge strip (visible on physical shelf, gently fades out in grid)
-            Rectangle {
+            // Polycarbonate jewel-case left hinge strip with subtle molded acrylic ridges
+            Item {
                 anchors.left: parent.left
                 anchors.top: parent.top
                 anchors.bottom: parent.bottom
-                width: 9
-                radius: 2
-                color: "#200E1015"
+                width: 11
                 opacity: 1.0 - root.gridProgress
+                visible: opacity > 0.01
 
                 Rectangle {
-                    anchors.left: parent.left; anchors.leftMargin: 1
-                    anchors.top: parent.top; anchors.bottom: parent.bottom
-                    width: 1; color: "#22FFFFFF"
+                    anchors.fill: parent
+                    radius: 2
+                    color: root.lightSurface ? "#1A181A20" : "#260E1015"
                 }
+
+                // 3 crisp vertical molded acrylic micro-ridges
+                Repeater {
+                    model: [2, 5, 8]
+                    Item {
+                        required property int modelData
+                        x: modelData
+                        anchors.top: parent.top
+                        anchors.bottom: parent.bottom
+                        anchors.topMargin: 2
+                        anchors.bottomMargin: 2
+                        width: 2
+
+                        Rectangle {
+                            anchors.left: parent.left
+                            anchors.top: parent.top
+                            anchors.bottom: parent.bottom
+                            width: 1
+                            color: root.lightSurface ? "#34FFFFFF" : "#22FFFFFF"
+                        }
+                        Rectangle {
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            anchors.bottom: parent.bottom
+                            width: 1
+                            color: root.lightSurface ? "#18000000" : "#30000000"
+                        }
+                    }
+                }
+
                 Rectangle {
                     anchors.right: parent.right
-                    anchors.top: parent.top; anchors.bottom: parent.bottom
-                    width: 1; color: "#3C000000"
+                    anchors.top: parent.top
+                    anchors.bottom: parent.bottom
+                    width: 1
+                    color: root.lightSurface ? "#22000000" : "#44000000"
                 }
             }
 
-            // Subtle acrylic diagonal sheen (shelf mode)
-            Rectangle {
+            // Dynamic diagonal specular sheen sweep as the jewel case rotates open
+            Item {
                 anchors.fill: parent
-                radius: 4 + 2 * root.gridProgress
-                opacity: 1.0 - root.gridProgress * 0.85
-                gradient: Gradient {
-                    orientation: Gradient.Horizontal
-                    GradientStop { position: 0.00; color: "#12FFFFFF" }
-                    GradientStop { position: 0.30; color: "#04FFFFFF" }
-                    GradientStop { position: 0.60; color: "#00FFFFFF" }
-                    GradientStop { position: 1.00; color: "#08000000" }
+                clip: true
+                opacity: (1.0 - root.gridProgress * 0.88)
+                visible: opacity > 0.01
+
+                // Ambient static glass tint
+                Rectangle {
+                    anchors.fill: parent
+                    radius: 4 + 2 * root.gridProgress
+                    gradient: Gradient {
+                        orientation: Gradient.Horizontal
+                        GradientStop { position: 0.00; color: "#12FFFFFF" }
+                        GradientStop { position: 0.28; color: "#04FFFFFF" }
+                        GradientStop { position: 0.65; color: "#00FFFFFF" }
+                        GradientStop { position: 1.00; color: "#08000000" }
+                    }
+                }
+
+                // Sweeping diagonal specular reflection driven continuously by openProgress
+                Rectangle {
+                    readonly property real sweepPeak: Math.sin(root.openProgress * Math.PI)
+                    x: -parent.width * 0.65 + root.openProgress * (parent.width * 1.45)
+                    y: -parent.height * 0.35
+                    width: parent.width * 0.42
+                    height: parent.height * 1.75
+                    rotation: 24
+                    opacity: 0.06 + sweepPeak * 0.24
+                    gradient: Gradient {
+                        orientation: Gradient.Horizontal
+                        GradientStop { position: 0.00; color: "#00FFFFFF" }
+                        GradientStop { position: 0.46; color: "#50FFFFFF" }
+                        GradientStop { position: 0.56; color: "#68FFFFFF" }
+                        GradientStop { position: 1.00; color: "#00FFFFFF" }
+                    }
                 }
             }
 
@@ -441,8 +570,8 @@ Item {
             Rectangle {
                 anchors.fill: parent
                 radius: 4 + 2 * root.gridProgress
-                color: "#090A0D"
-                opacity: (1.0 - root.openProgress) * 0.50
+                color: root.lightSurface ? "#2C2824" : "#090A0D"
+                opacity: (1.0 - root.openProgress) * (root.lightSurface ? 0.22 : 0.48)
             }
 
             // Subtle crisp 1px rim (warm accent halo when this album is currently playing in the deck)
@@ -452,11 +581,10 @@ Item {
                 color: "transparent"
                 border.width: 1
                 border.color: root.isCurrentlyPlaying
-                              ? Qt.rgba(Qt.color(root.accentColor !== "" ? root.accentColor : "#8CC4FF").r,
-                                        Qt.color(root.accentColor !== "" ? root.accentColor : "#8CC4FF").g,
-                                        Qt.color(root.accentColor !== "" ? root.accentColor : "#8CC4FF").b,
-                                        root.isActivelyPlayingAudio ? 0.62 : 0.34)
-                              : ((root.rawHovered || root.isPhysicalCd) ? "#2EFFFFFF" : "#14FFFFFF")
+                              ? Theme.withAlpha(root.resolvedAccent, root.isActivelyPlayingAudio ? 0.65 : 0.36)
+                              : ((root.rawHovered || root.isPhysicalCd)
+                                 ? (root.lightSurface ? "#36191A1E" : "#30FFFFFF")
+                                 : (root.lightSurface ? "#18191A1E" : "#14FFFFFF"))
             }
 
             // Minimalist 3-bar soundwave indicator on cover (visible when playing in grid or hovered shelf)
@@ -489,7 +617,7 @@ Item {
                             width: 2.5
                             radius: 1.25
                             height: root.isActivelyPlayingAudio ? modelData.high : 4
-                            color: root.accentColor !== "" ? root.accentColor : "#FFFFFF"
+                            color: root.resolvedAccent
 
                             SequentialAnimation on height {
                                 running: root.isActivelyPlayingAudio && root.visible
@@ -509,7 +637,7 @@ Item {
                 onClicked: root.emitOpenedWithOrigin()
             }
 
-            // Quick Play SVG button
+            // Refined Frosted Quick Play SVG Capsule (protects dark artwork instead of glaring white circle!)
             Rectangle {
                 x: root.isGrid ? 10 : (parent.width - width - 10)
                 anchors.bottom: parent.bottom
@@ -517,19 +645,26 @@ Item {
                 width: 34
                 height: 34
                 radius: 17
-                color: playBtnMouse.containsMouse ? "#FFFFFF" : "#EEFFFFFF"
+                color: playBtnMouse.containsMouse
+                       ? (root.lightSurface ? "#F5FFFFFF" : "#DE22242C")
+                       : (root.lightSurface ? "#DCFAF8F4" : "#B815171C")
+                border.width: 1
+                border.color: playBtnMouse.containsMouse
+                              ? (root.lightSurface ? "#36191A1E" : "#56FFFFFF")
+                              : (root.lightSurface ? "#22191A1E" : "#34FFFFFF")
                 opacity: (root.rawHovered && root.openProgress > 0.55) ? 1.0 : 0.0
-                scale: playBtnMouse.pressed ? 0.92 : 1.0
+                scale: playBtnMouse.pressed ? 0.91 : (playBtnMouse.containsMouse ? 1.04 : 1.0)
                 visible: opacity > 0.02
-                Behavior on opacity { NumberAnimation { duration: 180 } }
-                Behavior on scale { NumberAnimation { duration: 100 } }
+                Behavior on opacity { NumberAnimation { duration: 170 } }
+                Behavior on scale { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
+                Behavior on color { ColorAnimation { duration: 140 } }
 
                 SvgIcon {
                     anchors.centerIn: parent
                     anchors.horizontalCenterOffset: 1
                     name: "play"
-                    size: 15
-                    color: "#141416"
+                    size: 14
+                    color: root.lightSurface ? "#191A1E" : "#F5F5F8"
                 }
 
                 MouseArea {
@@ -544,26 +679,32 @@ Item {
                 }
             }
 
-            // Quick Favorite Star SVG button (hidden for transient physical CD)
+            // Refined Frosted Quick Favorite Star SVG Capsule (hidden for transient physical CD)
             Rectangle {
                 visible: !root.isPhysicalCd && opacity > 0.02
                 x: root.isGrid ? (parent.width - width - 10) : 14
                 anchors.bottom: parent.bottom
                 anchors.bottomMargin: 10
-                width: 28
-                height: 28
-                radius: 14
-                color: favMouse.containsMouse ? "#D818191D" : "#A6141518"
+                width: 30
+                height: 30
+                radius: 15
+                color: favMouse.containsMouse
+                       ? (root.lightSurface ? "#F4FFFFFF" : "#DC20222A")
+                       : (root.lightSurface ? "#D4FAF8F4" : "#AE14151A")
                 border.width: 1
-                border.color: "#22FFFFFF"
+                border.color: root.lightSurface ? "#20191A1E" : "#2EFFFFFF"
                 opacity: (root.rawHovered && root.openProgress > 0.55) ? 1.0 : 0.0
-                Behavior on opacity { NumberAnimation { duration: 180 } }
+                scale: favMouse.pressed ? 0.91 : 1.0
+                Behavior on opacity { NumberAnimation { duration: 170 } }
+                Behavior on scale { NumberAnimation { duration: 100 } }
 
                 SvgIcon {
                     anchors.centerIn: parent
                     name: root.isFavorite ? "star-filled" : "star-outline"
                     size: 13
-                    color: root.isFavorite ? "#F5C451" : "#ECECF0"
+                    color: root.isFavorite
+                           ? "#F5C451"
+                           : (root.lightSurface ? "#282A30" : "#ECECF0")
                 }
 
                 MouseArea {
@@ -604,33 +745,33 @@ Item {
                 radius: 2
                 gradient: Gradient {
                     orientation: Gradient.Horizontal
-                    GradientStop { position: 0.00; color: "#2D2F36" }
-                    GradientStop { position: 0.24; color: "#24252A" }
-                    GradientStop { position: 0.86; color: "#202126" }
-                    GradientStop { position: 1.00; color: "#1C1D22" }
+                    GradientStop { position: 0.00; color: root.lightSurface ? "#F0ECE4" : "#2D2F36" }
+                    GradientStop { position: 0.24; color: root.lightSurface ? "#E7E2D8" : "#24252A" }
+                    GradientStop { position: 0.86; color: root.lightSurface ? "#DDD7CC" : "#202126" }
+                    GradientStop { position: 1.00; color: root.lightSurface ? "#D3CCC0" : "#1C1D22" }
                 }
 
                 Rectangle {
                     anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
-                    width: 1; color: "#28FFFFFF"
+                    width: 1; color: root.lightSurface ? "#90FFFFFF" : "#28FFFFFF"
                 }
                 Rectangle {
                     anchors.top: parent.top; anchors.left: parent.left; anchors.right: parent.right
-                    height: 1; color: "#22FFFFFF"
+                    height: 1; color: root.lightSurface ? "#80FFFFFF" : "#22FFFFFF"
                 }
                 Rectangle {
                     anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom
-                    width: 1; color: "#18FFFFFF"
+                    width: 1; color: root.lightSurface ? "#22191A1E" : "#18FFFFFF"
                 }
 
-                // Top 3px album primary accent color bar (gently breathes when this album's disc is playing!)
+                // Top catalog accent bar (gently breathes when this album's disc is playing!)
                 Rectangle {
                     id: spineAccentBar
                     anchors.top: parent.top; anchors.topMargin: 1
                     anchors.left: parent.left; anchors.right: parent.right
                     height: root.isCurrentlyPlaying ? 4 : 3
-                    color: root.accentColor !== "" ? root.accentColor : "#6E7685"
-                    opacity: 0.90
+                    color: root.resolvedAccent
+                    opacity: 0.92
 
                     SequentialAnimation on opacity {
                         running: root.isActivelyPlayingAudio && root.visible && !root.isGrid
@@ -640,24 +781,37 @@ Item {
                     }
                 }
 
+                // Subtle top & bottom catalog groove lines
                 Rectangle {
                     anchors.top: parent.top; anchors.topMargin: 9
                     anchors.left: parent.left; anchors.right: parent.right
-                    height: 1; color: "#14000000"
+                    height: 1; color: root.lightSurface ? "#14191A1E" : "#14000000"
                 }
                 Rectangle {
                     anchors.bottom: parent.bottom; anchors.bottomMargin: 9
                     anchors.left: parent.left; anchors.right: parent.right
-                    height: 1; color: "#1A000000"
+                    height: 1; color: root.lightSurface ? "#14191A1E" : "#1A000000"
                 }
 
+                // Tiny favorite / physical disc dot near top below groove (never crowds bottom year!)
+                SvgIcon {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    anchors.top: parent.top
+                    anchors.topMargin: 13
+                    visible: !root.isCurrentlyPlaying && (root.isFavorite || root.isPhysicalCd)
+                    name: root.isPhysicalCd ? "disc" : "star-filled"
+                    size: 9
+                    color: root.isPhysicalCd ? (root.lightSurface ? "#2B5B84" : "#8CC4FF") : "#E5AE32"
+                }
+
+                // Refined catalog spine title
                 Item {
                     anchors.top: parent.top
                     anchors.bottom: parent.bottom
                     anchors.left: parent.left
                     anchors.right: parent.right
-                    anchors.topMargin: 15
-                    anchors.bottomMargin: (root.isCurrentlyPlaying || root.isFavorite || root.isPhysicalCd) ? 28 : 14
+                    anchors.topMargin: (!root.isCurrentlyPlaying && (root.isFavorite || root.isPhysicalCd)) ? 26 : 15
+                    anchors.bottomMargin: (root.isCurrentlyPlaying || root.year > 0) ? 28 : 14
                     clip: true
 
                     Text {
@@ -665,13 +819,30 @@ Item {
                         width: parent.height
                         rotation: 90
                         text: root.title
-                        color: root.isCurrentlyPlaying ? "#FFFFFF" : "#D8DAE0"
+                        color: root.isCurrentlyPlaying
+                               ? (root.lightSurface ? "#141518" : "#FFFFFF")
+                               : (root.lightSurface ? "#2A2C33" : "#D8DAE0")
+                        font.family: Theme.fontFamily
                         font.pixelSize: 12
                         font.weight: root.isCurrentlyPlaying ? Font.DemiBold : Font.Medium
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter
                         elide: Text.ElideRight
                     }
+                }
+
+                // Subtle 9px catalog year at bottom when NOT playing
+                Text {
+                    visible: !root.isCurrentlyPlaying && root.year > 0
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    anchors.bottom: parent.bottom
+                    anchors.bottomMargin: 12
+                    text: root.year.toString()
+                    color: root.lightSurface ? "#6E7078" : "#7E828E"
+                    font.family: Theme.fontFamily
+                    font.pixelSize: 9
+                    font.weight: Font.Medium
+                    font.features: ({ "tnum": 1 })
                 }
 
                 // Minimalist 3-bar audio wave at bottom of spine when this case's disc is playing in the deck
@@ -695,7 +866,7 @@ Item {
                             width: 2
                             radius: 1
                             height: root.isActivelyPlayingAudio ? modelData.high : 3
-                            color: root.accentColor !== "" ? root.accentColor : "#8CC4FF"
+                            color: root.resolvedAccent
 
                             SequentialAnimation on height {
                                 running: root.isActivelyPlayingAudio && root.visible && !root.isGrid
@@ -707,21 +878,11 @@ Item {
                     }
                 }
 
-                SvgIcon {
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    anchors.bottom: parent.bottom
-                    anchors.bottomMargin: 11
-                    visible: !root.isCurrentlyPlaying && (root.isFavorite || root.isPhysicalCd)
-                    name: root.isPhysicalCd ? "disc" : "star-filled"
-                    size: 10
-                    color: root.isPhysicalCd ? "#8CC4FF" : "#F5C451"
-                }
-
                 Rectangle {
                     anchors.fill: parent
                     radius: 2
-                    color: "#08090C"
-                    opacity: root.openProgress * 0.48
+                    color: root.lightSurface ? "#2A2622" : "#08090C"
+                    opacity: root.openProgress * (root.lightSurface ? 0.24 : 0.48)
                 }
 
                 MouseArea {
@@ -749,7 +910,8 @@ Item {
             Text {
                 width: Math.min(implicitWidth, parent.width - ((root.isFavorite || root.isPhysicalCd) ? 16 : 0))
                 text: root.title
-                color: "#F2F2F7"
+                color: root.themeSpec ? root.themeSpec.textPrimary : "#F2F2F7"
+                font.family: Theme.fontFamily
                 font.pixelSize: 13
                 font.weight: Font.Medium
                 elide: Text.ElideRight
@@ -760,14 +922,17 @@ Item {
                 visible: root.isFavorite || root.isPhysicalCd
                 name: root.isPhysicalCd ? "disc" : "star-filled"
                 size: 10
-                color: root.isPhysicalCd ? "#8CC4FF" : "#F5C451"
+                color: root.isPhysicalCd
+                       ? (root.themeSpec ? root.themeSpec.accentSoft : "#8CC4FF")
+                       : "#E5AE32"
             }
         }
 
         Text {
             width: parent.width
             text: root.year > 0 ? (root.artist + " · " + root.year) : root.artist
-            color: "#8E8E93"
+            color: root.themeSpec ? root.themeSpec.textSecondary : "#8E8E93"
+            font.family: Theme.fontFamily
             font.pixelSize: 12
             elide: Text.ElideRight
         }

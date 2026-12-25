@@ -1,12 +1,23 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Effects
 import QtQuick.Layouts
+import "../theme"
 
 Item {
     id: root
 
+    property var themeSpec: Theme.spec(appController.themeId)
     property bool opened: false
     signal closeRequested()
+
+    readonly property bool lightSurface: Boolean(themeSpec && themeSpec.isLight)
+    readonly property color curveAccent: themeSpec ? themeSpec.accent : "#EAEAF0"
+    readonly property color panelBg: themeSpec ? themeSpec.surfacePanel : "#F61B1D22"
+    readonly property color cardInsetBg: lightSurface ? "#EFECE6" : "#121317"
+    readonly property color controlBg: lightSurface ? "#0D191A1E" : "#14FFFFFF"
+    readonly property color controlHoverBg: lightSurface ? "#18191A1E" : "#22FFFFFF"
+    readonly property color controlActiveBg: lightSurface ? "#FFFFFF" : "#2CFFFFFF"
 
     visible: opacity > 0.01
     opacity: opened ? 1.0 : 0.0
@@ -14,14 +25,184 @@ Item {
 
     readonly property bool narrowMode: width < 680
 
+    // Theme-aware dropdown selector (works seamlessly on BOTH Dark and Light Gallery themes)
+    component ThemeDropdown : Item {
+        id: dd
+        property var model: []
+        property string displayText: ""
+        signal activated(int index)
+
+        implicitHeight: 28
+        height: 28
+
+        Rectangle {
+            anchors.fill: parent
+            radius: 7
+            color: ddMouse.containsMouse || ddPopup.visible
+                   ? root.controlHoverBg
+                   : root.controlBg
+            border.width: 1
+            border.color: ddPopup.visible
+                          ? (root.themeSpec ? root.themeSpec.borderHighlight : "#34FFFFFF")
+                          : (root.themeSpec ? root.themeSpec.borderSubtle : "#18FFFFFF")
+            Behavior on color { ColorAnimation { duration: 130 } }
+
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 10
+                anchors.rightMargin: 8
+                spacing: 6
+
+                Text {
+                    Layout.fillWidth: true
+                    text: dd.displayText
+                    color: root.themeSpec ? root.themeSpec.textPrimary : "#E5E5EA"
+                    font.family: Theme.fontFamily
+                    font.pixelSize: 12
+                    elide: Text.ElideRight
+                }
+
+                SvgIcon {
+                    name: "chevron-down"
+                    size: 12
+                    color: ddMouse.containsMouse
+                           ? (root.themeSpec ? root.themeSpec.iconActive : "#FFFFFF")
+                           : (root.themeSpec ? root.themeSpec.iconDefault : "#8E8E93")
+                }
+            }
+
+            MouseArea {
+                id: ddMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: ddPopup.visible ? ddPopup.close() : ddPopup.open()
+            }
+        }
+
+        Popup {
+            id: ddPopup
+            y: dd.height + 5
+            width: Math.max(dd.width, 168)
+            implicitHeight: Math.min(ddList.contentHeight + 10, 280)
+            padding: 5
+            closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+
+            background: Rectangle {
+                radius: 10
+                color: root.themeSpec ? root.themeSpec.surfaceRaised : "#F624262E"
+                border.width: 1
+                border.color: root.themeSpec ? root.themeSpec.borderHighlight : "#26FFFFFF"
+            }
+
+            contentItem: ListView {
+                id: ddList
+                clip: true
+                implicitHeight: contentHeight
+                model: dd.model
+                spacing: 2
+                boundsBehavior: Flickable.StopAtBounds
+
+                ScrollIndicator.vertical: ScrollIndicator {}
+
+                delegate: Rectangle {
+                    required property int index
+                    required property string modelData
+                    readonly property bool isCurrent: modelData === dd.displayText
+                    width: ddList.width
+                    height: 30
+                    radius: 6
+                    color: itemM.containsMouse
+                           ? root.controlHoverBg
+                           : (isCurrent ? root.controlBg : "transparent")
+
+                    Row {
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.leftMargin: 8
+                        anchors.rightMargin: 8
+                        spacing: 7
+
+                        Rectangle {
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 5
+                            height: 5
+                            radius: 2.5
+                            color: root.curveAccent
+                            opacity: isCurrent ? 1.0 : 0.0
+                        }
+
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: Math.max(40, parent.width - 14)
+                            text: modelData
+                            color: isCurrent
+                                   ? (root.themeSpec ? root.themeSpec.textPrimary : "#FFFFFF")
+                                   : (root.themeSpec ? root.themeSpec.textSecondary : "#C8C8CE")
+                            font.family: Theme.fontFamily
+                            font.pixelSize: 12
+                            font.weight: isCurrent ? Font.DemiBold : Font.Normal
+                            elide: Text.ElideRight
+                        }
+                    }
+
+                    MouseArea {
+                        id: itemM
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            dd.activated(index)
+                            ddPopup.close()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // Dim backdrop (click outside to dismiss)
     Rectangle {
         anchors.fill: parent
-        color: "#A80B0C10"
+        color: root.lightSurface ? "#5E191A1E" : "#A80B0C10"
 
         MouseArea {
             anchors.fill: parent
             onClicked: root.closeRequested()
+        }
+    }
+
+    // Soft elevation drop shadow behind the modal console
+    Item {
+        anchors.centerIn: parent
+        width: panel.width + 96
+        height: panel.height + 96
+        scale: panel.scale
+        opacity: root.lightSurface ? 0.36 : 0.72
+
+        Item {
+            id: panelShadowStage
+            anchors.fill: parent
+            visible: false
+            layer.enabled: true
+
+            Rectangle {
+                anchors.centerIn: parent
+                anchors.verticalCenterOffset: 14
+                width: panel.width
+                height: panel.height
+                radius: 14
+                color: root.themeSpec ? root.themeSpec.shadowColor : "#A8000000"
+            }
+        }
+
+        MultiEffect {
+            anchors.fill: parent
+            source: panelShadowStage
+            blurEnabled: true
+            blurMax: 44
+            blur: 0.85
         }
     }
 
@@ -30,13 +211,25 @@ Item {
         id: panel
         anchors.centerIn: parent
         width: Math.min(parent.width - 32, 760)
-        height: Math.min(parent.height - 44, 560)
+        height: Math.min(parent.height - 44, 566)
         radius: 14
-        color: "#F51B1C20"
+        color: root.panelBg
         border.width: 1
-        border.color: "#22FFFFFF"
+        border.color: root.themeSpec ? root.themeSpec.borderHighlight : "#22FFFFFF"
         scale: root.opened ? 1.0 : 0.96
         Behavior on scale { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
+
+        // Crisp 1px top specular bevel
+        Rectangle {
+            anchors.top: parent.top
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.topMargin: 1
+            anchors.leftMargin: 16
+            anchors.rightMargin: 16
+            height: 1
+            color: root.lightSurface ? "#CCFFFFFF" : "#22FFFFFF"
+        }
 
         // Swallow backdrop clicks inside panel
         MouseArea { anchors.fill: parent }
@@ -46,7 +239,7 @@ Item {
             anchors.margins: 20
             spacing: 14
 
-            // Header: Title + Power Switch + GEQ/PEQ Mode + Presets + Close
+            // Header: Power Switch + Title + Channel A/B + GEQ/PEQ + Presets + Close
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 10
@@ -56,7 +249,9 @@ Item {
                     width: 44
                     height: 24
                     radius: 12
-                    color: eqController.enabled ? appController.playingAccentColor : "#2C2E34"
+                    color: eqController.enabled
+                           ? root.curveAccent
+                           : (root.lightSurface ? "#CBC6BC" : "#2C2E34")
                     Behavior on color { ColorAnimation { duration: 160 } }
 
                     Rectangle {
@@ -65,7 +260,9 @@ Item {
                         radius: 9
                         y: 3
                         x: eqController.enabled ? 23 : 3
-                        color: "#FFFFFF"
+                        color: (eqController.enabled && !root.lightSurface && root.themeSpec && root.themeSpec.id === "classic")
+                               ? "#16171A"
+                               : "#FFFFFF"
                         Behavior on x { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
                     }
 
@@ -78,20 +275,21 @@ Item {
 
                 Text {
                     text: "均衡器"
-                    color: "#F2F2F7"
+                    color: root.themeSpec ? root.themeSpec.textPrimary : "#F2F2F7"
+                    font.family: Theme.fontFamily
                     font.pixelSize: 15
                     font.weight: Font.DemiBold
                 }
 
-                // Channel A / B selector (shown when dual output is enabled or editing channel B)
+                // Channel A / B selector
                 Rectangle {
                     visible: audioOutputController.dualOutputEnabled || eqController.editingChannel === 1
                     width: 108
                     height: 28
                     radius: 8
-                    color: "#16FFFFFF"
+                    color: root.controlBg
                     border.width: 1
-                    border.color: "#1AFFFFFF"
+                    border.color: root.themeSpec ? root.themeSpec.borderSubtle : "#1AFFFFFF"
 
                     RowLayout {
                         anchors.fill: parent
@@ -102,11 +300,14 @@ Item {
                             Layout.fillWidth: true
                             Layout.fillHeight: true
                             radius: 6
-                            color: eqController.editingChannel === 0 ? "#2EFFFFFF" : "transparent"
+                            color: eqController.editingChannel === 0 ? root.controlActiveBg : "transparent"
                             Text {
                                 anchors.centerIn: parent
                                 text: "通道 A"
-                                color: eqController.editingChannel === 0 ? "#FFFFFF" : "#9A9AA2"
+                                color: eqController.editingChannel === 0
+                                       ? (root.themeSpec ? root.themeSpec.textPrimary : "#FFFFFF")
+                                       : (root.themeSpec ? root.themeSpec.textSecondary : "#9A9AA2")
+                                font.family: Theme.fontFamily
                                 font.pixelSize: 11
                                 font.weight: Font.Medium
                             }
@@ -121,11 +322,14 @@ Item {
                             Layout.fillWidth: true
                             Layout.fillHeight: true
                             radius: 6
-                            color: eqController.editingChannel === 1 ? "#2EFFFFFF" : "transparent"
+                            color: eqController.editingChannel === 1 ? root.controlActiveBg : "transparent"
                             Text {
                                 anchors.centerIn: parent
                                 text: "通道 B"
-                                color: eqController.editingChannel === 1 ? "#8CC4FF" : "#9A9AA2"
+                                color: eqController.editingChannel === 1
+                                       ? (root.themeSpec ? root.themeSpec.accentSoft : "#8CC4FF")
+                                       : (root.themeSpec ? root.themeSpec.textSecondary : "#9A9AA2")
+                                font.family: Theme.fontFamily
                                 font.pixelSize: 11
                                 font.weight: Font.Medium
                             }
@@ -143,9 +347,9 @@ Item {
                     width: 128
                     height: 28
                     radius: 8
-                    color: "#16FFFFFF"
+                    color: root.controlBg
                     border.width: 1
-                    border.color: "#1AFFFFFF"
+                    border.color: root.themeSpec ? root.themeSpec.borderSubtle : "#1AFFFFFF"
 
                     RowLayout {
                         anchors.fill: parent
@@ -156,11 +360,14 @@ Item {
                             Layout.fillWidth: true
                             Layout.fillHeight: true
                             radius: 6
-                            color: eqController.mode === "geq" ? "#2EFFFFFF" : "transparent"
+                            color: eqController.mode === "geq" ? root.controlActiveBg : "transparent"
                             Text {
                                 anchors.centerIn: parent
                                 text: "10 段"
-                                color: eqController.mode === "geq" ? "#FFFFFF" : "#9A9AA2"
+                                color: eqController.mode === "geq"
+                                       ? (root.themeSpec ? root.themeSpec.textPrimary : "#FFFFFF")
+                                       : (root.themeSpec ? root.themeSpec.textSecondary : "#9A9AA2")
+                                font.family: Theme.fontFamily
                                 font.pixelSize: 11
                                 font.weight: Font.Medium
                             }
@@ -175,11 +382,14 @@ Item {
                             Layout.fillWidth: true
                             Layout.fillHeight: true
                             radius: 6
-                            color: eqController.mode === "peq" ? "#2EFFFFFF" : "transparent"
+                            color: eqController.mode === "peq" ? root.controlActiveBg : "transparent"
                             Text {
                                 anchors.centerIn: parent
                                 text: "PEQ"
-                                color: eqController.mode === "peq" ? "#FFFFFF" : "#9A9AA2"
+                                color: eqController.mode === "peq"
+                                       ? (root.themeSpec ? root.themeSpec.textPrimary : "#FFFFFF")
+                                       : (root.themeSpec ? root.themeSpec.textSecondary : "#9A9AA2")
+                                font.family: Theme.fontFamily
                                 font.pixelSize: 11
                                 font.weight: Font.Medium
                             }
@@ -194,11 +404,10 @@ Item {
 
                 Item { Layout.fillWidth: true }
 
-                // Preset selector
-                StyledComboBox {
+                // Theme-aware Preset Selector
+                ThemeDropdown {
                     id: presetCombo
                     Layout.preferredWidth: root.narrowMode ? 120 : 164
-                    height: 28
                     model: eqController.presetNames
                     displayText: eqController.activePreset
                     onActivated: function(idx) {
@@ -211,8 +420,13 @@ Item {
                     width: 28
                     height: 28
                     radius: 7
-                    color: saveMouse.containsMouse ? "#22FFFFFF" : "#12FFFFFF"
-                    SvgIcon { anchors.centerIn: parent; name: "folder-plus"; size: 14; color: "#DCDCE2" }
+                    color: saveMouse.containsMouse ? root.controlHoverBg : root.controlBg
+                    SvgIcon {
+                        anchors.centerIn: parent
+                        name: "folder-plus"
+                        size: 14
+                        color: root.themeSpec ? root.themeSpec.iconDefault : "#DCDCE2"
+                    }
                     MouseArea {
                         id: saveMouse
                         anchors.fill: parent
@@ -230,8 +444,13 @@ Item {
                     width: 28
                     height: 28
                     radius: 7
-                    color: resetMouse.containsMouse ? "#22FFFFFF" : "#12FFFFFF"
-                    SvgIcon { anchors.centerIn: parent; name: "refresh"; size: 14; color: "#DCDCE2" }
+                    color: resetMouse.containsMouse ? root.controlHoverBg : root.controlBg
+                    SvgIcon {
+                        anchors.centerIn: parent
+                        name: "refresh"
+                        size: 14
+                        color: root.themeSpec ? root.themeSpec.iconDefault : "#DCDCE2"
+                    }
                     MouseArea {
                         id: resetMouse
                         anchors.fill: parent
@@ -246,8 +465,13 @@ Item {
                     width: 28
                     height: 28
                     radius: 7
-                    color: closeMouse.containsMouse ? "#22FFFFFF" : "transparent"
-                    SvgIcon { anchors.centerIn: parent; name: "win-close"; size: 13; color: "#C8C8CE" }
+                    color: closeMouse.containsMouse ? root.controlHoverBg : "transparent"
+                    SvgIcon {
+                        anchors.centerIn: parent
+                        name: "win-close"
+                        size: 13
+                        color: root.themeSpec ? root.themeSpec.iconDefault : "#C8C8CE"
+                    }
                     MouseArea {
                         id: closeMouse
                         anchors.fill: parent
@@ -259,13 +483,14 @@ Item {
             }
 
             // Real-time 20 Hz .. 20 kHz Logarithmic Magnitude Response Graph
+            // with smooth vertical feathered gradient fill + luminous 0dB axis + PEQ band anchor dots!
             Rectangle {
                 Layout.fillWidth: true
-                Layout.preferredHeight: 138
+                Layout.preferredHeight: 146
                 radius: 10
-                color: "#141518"
+                color: root.cardInsetBg
                 border.width: 1
-                border.color: "#16FFFFFF"
+                border.color: root.themeSpec ? root.themeSpec.borderSubtle : "#16FFFFFF"
                 clip: true
 
                 Canvas {
@@ -273,13 +498,14 @@ Item {
                     anchors.fill: parent
                     anchors.margins: 10
 
+                    property color accentRef: root.curveAccent
+                    property bool isLightRef: root.lightSurface
+                    onAccentRefChanged: requestPaint()
+                    onIsLightRefChanged: requestPaint()
+
                     Connections {
                         target: eqController
                         function onStateChanged() { curveCanvas.requestPaint() }
-                    }
-                    Connections {
-                        target: appController
-                        function onPlayingThemeChanged() { curveCanvas.requestPaint() }
                     }
                     onWidthChanged: requestPaint()
                     onHeightChanged: requestPaint()
@@ -293,20 +519,26 @@ Item {
 
                         var midY = h * 0.5
                         var maxDb = 15.0
+                        var isLt = root.lightSurface
+                        var gridRgb = isLt ? "25, 26, 30" : "255, 255, 255"
+                        var ac = Qt.color(root.curveAccent)
+                        var acR = Math.round(ac.r * 255)
+                        var acG = Math.round(ac.g * 255)
+                        var acB = Math.round(ac.b * 255)
 
-                        // Subtle horizontal dB grid (+12, +6, 0, -6, -12)
-                        var dbLines = [-12, -6, 0, 6, 12]
+                        // Subtle horizontal dB grid (+12, +6, -6, -12)
+                        var dbLines = [-12, -6, 6, 12]
                         for (var i = 0; i < dbLines.length; ++i) {
                             var y = midY - (dbLines[i] / maxDb) * (h * 0.44)
                             ctx.beginPath()
                             ctx.moveTo(0, y)
                             ctx.lineTo(w, y)
-                            ctx.strokeStyle = dbLines[i] === 0 ? "rgba(255,255,255,0.16)" : "rgba(255,255,255,0.05)"
+                            ctx.strokeStyle = "rgba(" + gridRgb + ", " + (isLt ? "0.07" : "0.05") + ")"
                             ctx.lineWidth = 1
                             ctx.stroke()
                         }
 
-                        // Subtle vertical log-frequency grid (50, 100, 500, 1k, 5k, 10k)
+                        // Subtle vertical log-frequency grid (50, 100, 250, 500, 1k, 2k, 5k, 10k)
                         var freqs = [50, 100, 250, 500, 1000, 2000, 5000, 10000]
                         var minLog = Math.log(20) / Math.LN10
                         var maxLog = Math.log(20000) / Math.LN10
@@ -315,26 +547,69 @@ Item {
                             ctx.beginPath()
                             ctx.moveTo(fx, 0)
                             ctx.lineTo(fx, h)
-                            ctx.strokeStyle = "rgba(255,255,255,0.045)"
+                            ctx.strokeStyle = "rgba(" + gridRgb + ", " + (isLt ? "0.06" : "0.045") + ")"
                             ctx.lineWidth = 1
                             ctx.stroke()
                         }
 
+                        // Luminous 0 dB center axis (soft outer halo + crisp hairline core)
+                        ctx.beginPath()
+                        ctx.moveTo(0, midY)
+                        ctx.lineTo(w, midY)
+                        ctx.strokeStyle = eqController.enabled
+                                          ? ("rgba(" + acR + "," + acG + "," + acB + ", " + (isLt ? "0.14" : "0.16") + ")")
+                                          : ("rgba(" + gridRgb + ", 0.08)")
+                        ctx.lineWidth = 4
+                        ctx.stroke()
+
+                        ctx.beginPath()
+                        ctx.moveTo(0, midY)
+                        ctx.lineTo(w, midY)
+                        ctx.strokeStyle = eqController.enabled
+                                          ? ("rgba(" + acR + "," + acG + "," + acB + ", " + (isLt ? "0.38" : "0.42") + ")")
+                                          : ("rgba(" + gridRgb + ", 0.22)")
+                        ctx.lineWidth = 1
+                        ctx.stroke()
+
                         var pts = eqController.curvePoints
                         if (!pts || pts.length < 2) return
 
-                        // Filled area under curve relative to 0 dB
+                        // Smooth vertical feathered gradient fill under the EQ response curve
                         ctx.beginPath()
-                        ctx.moveTo(0, midY)
+                        ctx.moveTo(0, h)
                         for (var k = 0; k < pts.length; ++k) {
                             var px = (k / (pts.length - 1)) * w
                             var py = midY - (Math.max(-maxDb, Math.min(maxDb, pts[k])) / maxDb) * (h * 0.44)
                             ctx.lineTo(px, py)
                         }
-                        ctx.lineTo(w, midY)
+                        ctx.lineTo(w, h)
                         ctx.closePath()
-                        ctx.fillStyle = eqController.enabled ? "rgba(110, 168, 240, 0.14)" : "rgba(255, 255, 255, 0.05)"
+
+                        var fillGrad = ctx.createLinearGradient(0, 4, 0, h)
+                        if (eqController.enabled) {
+                            fillGrad.addColorStop(0.00, "rgba(" + acR + "," + acG + "," + acB + ", " + (isLt ? "0.28" : "0.30") + ")")
+                            fillGrad.addColorStop(0.55, "rgba(" + acR + "," + acG + "," + acB + ", " + (isLt ? "0.11" : "0.12") + ")")
+                            fillGrad.addColorStop(1.00, "rgba(" + acR + "," + acG + "," + acB + ", 0.00)")
+                        } else {
+                            fillGrad.addColorStop(0.00, "rgba(" + gridRgb + ", 0.09)")
+                            fillGrad.addColorStop(1.00, "rgba(" + gridRgb + ", 0.00)")
+                        }
+                        ctx.fillStyle = fillGrad
                         ctx.fill()
+
+                        // Subtle glow under-stroke for response curve when active
+                        if (eqController.enabled) {
+                            ctx.beginPath()
+                            for (var g = 0; g < pts.length; ++g) {
+                                var gx = (g / (pts.length - 1)) * w
+                                var gy = midY - (Math.max(-maxDb, Math.min(maxDb, pts[g])) / maxDb) * (h * 0.44)
+                                if (g === 0) ctx.moveTo(gx, gy)
+                                else ctx.lineTo(gx, gy)
+                            }
+                            ctx.strokeStyle = "rgba(" + acR + "," + acG + "," + acB + ", 0.24)"
+                            ctx.lineWidth = 5
+                            ctx.stroke()
+                        }
 
                         // Crisp 2px response curve
                         ctx.beginPath()
@@ -344,24 +619,67 @@ Item {
                             if (m === 0) ctx.moveTo(cx, cy)
                             else ctx.lineTo(cx, cy)
                         }
-                        ctx.strokeStyle = eqController.enabled ? appController.playingAccentColor : "rgba(255,255,255,0.34)"
+                        ctx.strokeStyle = eqController.enabled
+                                          ? ("rgba(" + acR + "," + acG + "," + acB + ", 0.96)")
+                                          : ("rgba(" + gridRgb + ", 0.34)")
                         ctx.lineWidth = 2
                         ctx.stroke()
+
+                        // PEQ Band Anchor Dots (plotted cleanly on log-frequency response canvas)
+                        if (eqController.mode === "peq" && eqController.peqBands) {
+                            var bands = eqController.peqBands
+                            for (var b = 0; b < bands.length; ++b) {
+                                var band = bands[b]
+                                if (!band || band.freqHz <= 0) continue
+                                var fClamped = Math.max(20, Math.min(20000, band.freqHz))
+                                var bx = ((Math.log(fClamped) / Math.LN10 - minLog) / (maxLog - minLog)) * w
+                                var by = midY - (Math.max(-maxDb, Math.min(maxDb, band.gainDb)) / maxDb) * (h * 0.44)
+                                var isBandOn = Boolean(band.enabled) && eqController.enabled
+
+                                // Outer halo
+                                ctx.beginPath()
+                                ctx.arc(bx, by, 7.5, 0, Math.PI * 2)
+                                ctx.fillStyle = isBandOn
+                                                ? ("rgba(" + acR + "," + acG + "," + acB + ", 0.22)")
+                                                : ("rgba(" + gridRgb + ", 0.10)")
+                                ctx.fill()
+
+                                // Crisp dot body
+                                ctx.beginPath()
+                                ctx.arc(bx, by, 3.6, 0, Math.PI * 2)
+                                ctx.fillStyle = isBandOn
+                                                ? ("rgba(" + acR + "," + acG + "," + acB + ", 1.0)")
+                                                : ("rgba(" + gridRgb + ", 0.40)")
+                                ctx.fill()
+
+                                // Inner core specular pinpoint
+                                ctx.beginPath()
+                                ctx.arc(bx, by, 1.4, 0, Math.PI * 2)
+                                ctx.fillStyle = isLt ? "#FFFFFF" : "#141518"
+                                ctx.fill()
+                            }
+                        }
                     }
                 }
 
                 // Minimalist corner axis hints
                 Text {
                     anchors.left: parent.left; anchors.top: parent.top; anchors.margins: 8
-                    text: "+12 dB"; color: "#56565E"; font.pixelSize: 10; font.features: ({ "tnum": 1 })
+                    text: "+12 dB"
+                    color: root.themeSpec ? root.themeSpec.textMuted : "#56565E"
+                    font.family: Theme.fontFamily; font.pixelSize: 10; font.features: ({ "tnum": 1 })
                 }
                 Text {
                     anchors.left: parent.left; anchors.bottom: parent.bottom; anchors.margins: 8
-                    text: "-12 dB"; color: "#56565E"; font.pixelSize: 10; font.features: ({ "tnum": 1 })
+                    text: "-12 dB"
+                    color: root.themeSpec ? root.themeSpec.textMuted : "#56565E"
+                    font.family: Theme.fontFamily; font.pixelSize: 10; font.features: ({ "tnum": 1 })
                 }
                 Text {
                     anchors.right: parent.right; anchors.bottom: parent.bottom; anchors.margins: 8
-                    text: "20 Hz — 20 kHz"; color: "#56565E"; font.pixelSize: 10; font.features: ({ "tnum": 1 })
+                    text: "20 Hz — 20 kHz"
+                    color: root.themeSpec ? root.themeSpec.textMuted : "#56565E"
+                    font.family: Theme.fontFamily; font.pixelSize: 10; font.features: ({ "tnum": 1 })
                 }
             }
 
@@ -372,7 +690,8 @@ Item {
 
                 Text {
                     text: "前级增益"
-                    color: "#9A9AA2"
+                    color: root.themeSpec ? root.themeSpec.textSecondary : "#9A9AA2"
+                    font.family: Theme.fontFamily
                     font.pixelSize: 12
                 }
 
@@ -388,13 +707,13 @@ Item {
                         width: parent.width
                         height: 4
                         radius: 2
-                        color: "#26FFFFFF"
+                        color: root.lightSurface ? "#1E191A1E" : "#26FFFFFF"
 
                         Rectangle {
                             width: Math.max(0, Math.min(parent.width, parent.width * preampTrack.ratio))
                             height: parent.height
                             radius: 2
-                            color: "#D8D8E0"
+                            color: root.curveAccent
                         }
                     }
 
@@ -404,7 +723,9 @@ Item {
                         width: 12
                         height: 12
                         radius: 6
-                        color: "#FFFFFF"
+                        color: root.lightSurface ? root.themeSpec.accent : "#FFFFFF"
+                        border.width: root.lightSurface ? 2 : 0
+                        border.color: "#FFFFFF"
                     }
 
                     MouseArea {
@@ -427,7 +748,8 @@ Item {
                 Text {
                     Layout.preferredWidth: 54
                     text: (eqController.preampDb >= 0 ? "+" : "") + eqController.preampDb.toFixed(1) + " dB"
-                    color: "#DCDCE2"
+                    color: root.themeSpec ? root.themeSpec.textPrimary : "#DCDCE2"
+                    font.family: Theme.fontFamily
                     font.pixelSize: 11
                     font.features: ({ "tnum": 1 })
                 }
@@ -436,7 +758,8 @@ Item {
 
                 Text {
                     text: eqController.statusMessage
-                    color: "#7E828E"
+                    color: root.themeSpec ? root.themeSpec.textMuted : "#7E828E"
+                    font.family: Theme.fontFamily
                     font.pixelSize: 11
                     elide: Text.ElideRight
                 }
@@ -447,15 +770,16 @@ Item {
                     height: 26
                     width: autoEqTxt.implicitWidth + 20
                     radius: 7
-                    color: autoEqMouse.containsMouse ? "#28FFFFFF" : "#16FFFFFF"
+                    color: autoEqMouse.containsMouse ? root.controlHoverBg : root.controlBg
                     border.width: 1
-                    border.color: "#1EFFFFFF"
+                    border.color: root.themeSpec ? root.themeSpec.borderSubtle : "#1EFFFFFF"
 
                     Text {
                         id: autoEqTxt
                         anchors.centerIn: parent
                         text: "导入 AutoEQ"
-                        color: "#E8E8ED"
+                        color: root.themeSpec ? root.themeSpec.textPrimary : "#E8E8ED"
+                        font.family: Theme.fontFamily
                         font.pixelSize: 11
                     }
 
@@ -474,15 +798,16 @@ Item {
                     height: 26
                     width: addBandTxt.implicitWidth + 18
                     radius: 7
-                    color: addBandMouse.containsMouse ? "#28FFFFFF" : "#16FFFFFF"
+                    color: addBandMouse.containsMouse ? root.controlHoverBg : root.controlBg
                     border.width: 1
-                    border.color: "#1EFFFFFF"
+                    border.color: root.themeSpec ? root.themeSpec.borderSubtle : "#1EFFFFFF"
 
                     Text {
                         id: addBandTxt
                         anchors.centerIn: parent
                         text: "+ 频段"
-                        color: "#E8E8ED"
+                        color: root.themeSpec ? root.themeSpec.textPrimary : "#E8E8ED"
+                        font.family: Theme.fontFamily
                         font.pixelSize: 11
                     }
 
@@ -522,12 +847,14 @@ Item {
                         Text {
                             Layout.alignment: Qt.AlignHCenter
                             text: (bandCol.gainVal >= 0 ? "+" : "") + bandCol.gainVal.toFixed(1)
-                            color: Math.abs(bandCol.gainVal) > 0.05 ? "#ECECF2" : "#686870"
+                            color: Math.abs(bandCol.gainVal) > 0.05
+                                   ? (root.themeSpec ? root.themeSpec.textPrimary : "#ECECF2")
+                                   : (root.themeSpec ? root.themeSpec.textMuted : "#686870")
+                            font.family: Theme.fontFamily
                             font.pixelSize: 10
                             font.features: ({ "tnum": 1 })
                         }
 
-                        // Vertical precision fader
                         Item {
                             id: vSlider
                             Layout.fillHeight: true
@@ -536,7 +863,6 @@ Item {
 
                             readonly property real normY: 1.0 - (bandCol.gainVal + 12.0) / 24.0
 
-                            // Track line
                             Rectangle {
                                 anchors.horizontalCenter: parent.horizontalCenter
                                 anchors.top: parent.top
@@ -545,14 +871,14 @@ Item {
                                 anchors.bottomMargin: 8
                                 width: 4
                                 radius: 2
-                                color: "#22FFFFFF"
+                                color: root.lightSurface ? "#1A191A1E" : "#22FFFFFF"
 
                                 // 0 dB center notch
                                 Rectangle {
                                     anchors.centerIn: parent
                                     width: 10
                                     height: 1
-                                    color: "#2CFFFFFF"
+                                    color: root.lightSurface ? "#30191A1E" : "#2CFFFFFF"
                                 }
 
                                 // Gain fill bar from 0 dB center
@@ -560,22 +886,25 @@ Item {
                                     anchors.horizontalCenter: parent.horizontalCenter
                                     width: parent.width
                                     radius: 2
-                                    color: eqController.enabled ? appController.playingAccentColor : "#6A6A72"
+                                    color: eqController.enabled
+                                           ? root.curveAccent
+                                           : (root.themeSpec ? root.themeSpec.textMuted : "#6A6A72")
                                     y: Math.min(parent.height * 0.5, parent.height * vSlider.normY)
                                     height: Math.abs(parent.height * vSlider.normY - parent.height * 0.5)
                                 }
                             }
 
-                            // Thumb knob
                             Rectangle {
                                 anchors.horizontalCenter: parent.horizontalCenter
                                 y: 8 + (parent.height - 16) * vSlider.normY - height / 2
                                 width: 14
                                 height: 14
                                 radius: 7
-                                color: sliderMouse.containsMouse || sliderMouse.pressed ? "#FFFFFF" : "#E6E6EC"
+                                color: root.lightSurface
+                                       ? (sliderMouse.containsMouse || sliderMouse.pressed ? root.themeSpec.accent : "#FFFFFF")
+                                       : (sliderMouse.containsMouse || sliderMouse.pressed ? "#FFFFFF" : "#E6E6EC")
                                 border.width: 2
-                                border.color: "#1B1C20"
+                                border.color: root.lightSurface ? root.themeSpec.accent : root.panelBg
                             }
 
                             MouseArea {
@@ -587,7 +916,7 @@ Item {
                                 function updateFromY(my) {
                                     var usable = Math.max(1, height - 16)
                                     var ratio = 1.0 - Math.max(0, Math.min(1, (my - 8) / usable))
-                                    var db = Math.round((-12.0 + ratio * 24.0) * 2) / 2 // 0.5 dB steps
+                                    var db = Math.round((-12.0 + ratio * 24.0) * 2) / 2
                                     eqController.setGeqBandGain(bandCol.index, db)
                                 }
 
@@ -600,7 +929,8 @@ Item {
                         Text {
                             Layout.alignment: Qt.AlignHCenter
                             text: bandCol.modelData
-                            color: "#8E8E93"
+                            color: root.themeSpec ? root.themeSpec.textSecondary : "#8E8E93"
+                            font.family: Theme.fontFamily
                             font.pixelSize: 11
                             font.features: ({ "tnum": 1 })
                         }
@@ -629,9 +959,9 @@ Item {
                     width: ListView.view.width - 6
                     height: 40
                     radius: 8
-                    color: "#16FFFFFF"
+                    color: root.controlBg
                     border.width: 1
-                    border.color: "#14FFFFFF"
+                    border.color: root.themeSpec ? root.themeSpec.borderSubtle : "#14FFFFFF"
 
                     readonly property var typeLabels: ["PK", "LS", "HS", "LP", "HP"]
 
@@ -646,7 +976,9 @@ Item {
                             width: 16
                             height: 16
                             radius: 8
-                            color: peqRow.modelData.enabled ? appController.playingAccentColor : "#2E3038"
+                            color: peqRow.modelData.enabled
+                                   ? root.curveAccent
+                                   : (root.lightSurface ? "#CBC6BC" : "#2E3038")
                             MouseArea {
                                 anchors.fill: parent
                                 cursorShape: Qt.PointingHandCursor
@@ -662,11 +994,12 @@ Item {
                             width: 38
                             height: 24
                             radius: 6
-                            color: "#22FFFFFF"
+                            color: root.controlHoverBg
                             Text {
                                 anchors.centerIn: parent
                                 text: peqRow.typeLabels[peqRow.modelData.type]
-                                color: "#F2F2F7"
+                                color: root.themeSpec ? root.themeSpec.textPrimary : "#F2F2F7"
+                                font.family: Theme.fontFamily
                                 font.pixelSize: 11
                                 font.weight: Font.DemiBold
                             }
@@ -681,14 +1014,18 @@ Item {
                         }
 
                         // Frequency Hz input
-                        Text { text: "Hz"; color: "#7A7A82"; font.pixelSize: 10 }
+                        Text { text: "Hz"; color: root.themeSpec ? root.themeSpec.textMuted : "#7A7A82"; font.pixelSize: 10 }
                         Rectangle {
-                            width: 64; height: 24; radius: 6; color: "#141518"; border.width: 1; border.color: "#1FFFFFFF"
+                            width: 64; height: 24; radius: 6
+                            color: root.cardInsetBg
+                            border.width: 1
+                            border.color: root.themeSpec ? root.themeSpec.borderSubtle : "#1FFFFFFF"
                             TextInput {
                                 anchors.fill: parent; anchors.margins: 4
                                 verticalAlignment: TextInput.AlignVCenter
                                 horizontalAlignment: TextInput.AlignRight
-                                color: "#F2F2F7"; font.pixelSize: 11; font.features: ({ "tnum": 1 })
+                                color: root.themeSpec ? root.themeSpec.textPrimary : "#F2F2F7"
+                                font.family: Theme.fontFamily; font.pixelSize: 11; font.features: ({ "tnum": 1 })
                                 text: Math.round(peqRow.modelData.freqHz).toString()
                                 selectByMouse: true
                                 onEditingFinished: {
@@ -702,7 +1039,7 @@ Item {
                         }
 
                         // Gain dB slider + readout
-                        Text { text: "dB"; color: "#7A7A82"; font.pixelSize: 10 }
+                        Text { text: "dB"; color: root.themeSpec ? root.themeSpec.textMuted : "#7A7A82"; font.pixelSize: 10 }
                         Item {
                             Layout.fillWidth: true
                             height: 20
@@ -710,11 +1047,14 @@ Item {
 
                             Rectangle {
                                 anchors.verticalCenter: parent.verticalCenter
-                                width: parent.width; height: 3; radius: 1.5; color: "#26FFFFFF"
+                                width: parent.width; height: 3; radius: 1.5
+                                color: root.lightSurface ? "#1E191A1E" : "#26FFFFFF"
                                 Rectangle {
                                     width: parent.width * parent.parent.ratio
                                     height: parent.height; radius: 1.5
-                                    color: eqController.enabled ? appController.playingAccentColor : "#707078"
+                                    color: eqController.enabled
+                                           ? root.curveAccent
+                                           : (root.themeSpec ? root.themeSpec.textMuted : "#707078")
                                 }
                             }
                             MouseArea {
@@ -736,18 +1076,23 @@ Item {
                             Layout.preferredWidth: 42
                             horizontalAlignment: Text.AlignRight
                             text: (peqRow.modelData.gainDb >= 0 ? "+" : "") + peqRow.modelData.gainDb.toFixed(1)
-                            color: "#E8E8ED"; font.pixelSize: 11; font.features: ({ "tnum": 1 })
+                            color: root.themeSpec ? root.themeSpec.textPrimary : "#E8E8ED"
+                            font.family: Theme.fontFamily; font.pixelSize: 11; font.features: ({ "tnum": 1 })
                         }
 
                         // Q factor input
-                        Text { text: "Q"; color: "#7A7A82"; font.pixelSize: 10 }
+                        Text { text: "Q"; color: root.themeSpec ? root.themeSpec.textMuted : "#7A7A82"; font.pixelSize: 10 }
                         Rectangle {
-                            width: 46; height: 24; radius: 6; color: "#141518"; border.width: 1; border.color: "#1FFFFFFF"
+                            width: 46; height: 24; radius: 6
+                            color: root.cardInsetBg
+                            border.width: 1
+                            border.color: root.themeSpec ? root.themeSpec.borderSubtle : "#1FFFFFFF"
                             TextInput {
                                 anchors.fill: parent; anchors.margins: 4
                                 verticalAlignment: TextInput.AlignVCenter
                                 horizontalAlignment: TextInput.AlignRight
-                                color: "#F2F2F7"; font.pixelSize: 11; font.features: ({ "tnum": 1 })
+                                color: root.themeSpec ? root.themeSpec.textPrimary : "#F2F2F7"
+                                font.family: Theme.fontFamily; font.pixelSize: 11; font.features: ({ "tnum": 1 })
                                 text: peqRow.modelData.q.toFixed(2)
                                 selectByMouse: true
                                 onEditingFinished: {
@@ -763,7 +1108,12 @@ Item {
                         // Delete band button
                         Item {
                             width: 22; height: 22
-                            SvgIcon { anchors.centerIn: parent; name: "win-close"; size: 11; color: "#8E8E93" }
+                            SvgIcon {
+                                anchors.centerIn: parent
+                                name: "win-close"
+                                size: 11
+                                color: root.themeSpec ? root.themeSpec.textSecondary : "#8E8E93"
+                            }
                             MouseArea {
                                 anchors.fill: parent
                                 cursorShape: Qt.PointingHandCursor
@@ -780,27 +1130,40 @@ Item {
     Popup {
         id: savePresetPopup
         anchors.centerIn: parent
-        width: 300
-        height: 126
+        width: 306
+        height: 128
         modal: true
         padding: 16
         background: Rectangle {
-            radius: 12; color: "#F722242A"; border.width: 1; border.color: "#28FFFFFF"
+            radius: 12
+            color: root.themeSpec ? root.themeSpec.surfaceRaised : "#F722242A"
+            border.width: 1
+            border.color: root.themeSpec ? root.themeSpec.borderHighlight : "#28FFFFFF"
         }
 
         ColumnLayout {
             anchors.fill: parent
             spacing: 12
 
-            Text { text: "保存当前 EQ 为预设（如耳机或音箱名）"; color: "#ECECF2"; font.pixelSize: 12; font.weight: Font.Medium }
+            Text {
+                text: "保存当前 EQ 为预设（如耳机或音箱名）"
+                color: root.themeSpec ? root.themeSpec.textPrimary : "#ECECF2"
+                font.family: Theme.fontFamily
+                font.pixelSize: 12
+                font.weight: Font.Medium
+            }
 
             Rectangle {
-                Layout.fillWidth: true; height: 32; radius: 8; color: "#141518"; border.width: 1; border.color: "#26FFFFFF"
+                Layout.fillWidth: true; height: 32; radius: 8
+                color: root.cardInsetBg
+                border.width: 1
+                border.color: root.themeSpec ? root.themeSpec.borderHighlight : "#26FFFFFF"
                 TextInput {
                     id: saveNameInput
                     anchors.fill: parent; anchors.margins: 8
                     verticalAlignment: TextInput.AlignVCenter
-                    color: "#FFFFFF"; font.pixelSize: 12; selectByMouse: true
+                    color: root.themeSpec ? root.themeSpec.textPrimary : "#FFFFFF"
+                    font.family: Theme.fontFamily; font.pixelSize: 12; selectByMouse: true
                     onAccepted: {
                         eqController.saveCustomPreset(text)
                         savePresetPopup.close()
@@ -814,15 +1177,21 @@ Item {
                 Rectangle {
                     visible: !eqController.activePresetBuiltIn
                     width: 58; height: 28; radius: 7; color: "#36D93848"
-                    Text { anchors.centerIn: parent; text: "删除"; color: "#FF8590"; font.pixelSize: 11 }
+                    Text { anchors.centerIn: parent; text: "删除"; color: "#D93848"; font.family: Theme.fontFamily; font.pixelSize: 11 }
                     MouseArea {
                         anchors.fill: parent; cursorShape: Qt.PointingHandCursor
                         onClicked: { eqController.deleteCustomPreset(eqController.activePreset); savePresetPopup.close() }
                     }
                 }
                 Rectangle {
-                    width: 64; height: 28; radius: 7; color: "#EBEBF0"
-                    Text { anchors.centerIn: parent; text: "保存"; color: "#141416"; font.pixelSize: 11; font.weight: Font.DemiBold }
+                    width: 64; height: 28; radius: 7
+                    color: root.lightSurface ? "#191A1E" : "#EBEBF0"
+                    Text {
+                        anchors.centerIn: parent
+                        text: "保存"
+                        color: root.lightSurface ? "#FFFFFF" : "#141416"
+                        font.family: Theme.fontFamily; font.pixelSize: 11; font.weight: Font.DemiBold
+                    }
                     MouseArea {
                         anchors.fill: parent; cursorShape: Qt.PointingHandCursor
                         onClicked: { eqController.saveCustomPreset(saveNameInput.text); savePresetPopup.close() }
@@ -841,7 +1210,10 @@ Item {
         modal: true
         padding: 16
         background: Rectangle {
-            radius: 12; color: "#F722242A"; border.width: 1; border.color: "#28FFFFFF"
+            radius: 12
+            color: root.themeSpec ? root.themeSpec.surfaceRaised : "#F722242A"
+            border.width: 1
+            border.color: root.themeSpec ? root.themeSpec.borderHighlight : "#28FFFFFF"
         }
 
         ColumnLayout {
@@ -850,33 +1222,43 @@ Item {
 
             Text {
                 text: "粘贴 AutoEQ / EqualizerAPO ParametricEQ 文本"
-                color: "#ECECF2"; font.pixelSize: 13; font.weight: Font.DemiBold
+                color: root.themeSpec ? root.themeSpec.textPrimary : "#ECECF2"
+                font.family: Theme.fontFamily; font.pixelSize: 13; font.weight: Font.DemiBold
             }
 
             Rectangle {
-                Layout.fillWidth: true; height: 30; radius: 7; color: "#141518"; border.width: 1; border.color: "#20FFFFFF"
+                Layout.fillWidth: true; height: 30; radius: 7
+                color: root.cardInsetBg
+                border.width: 1
+                border.color: root.themeSpec ? root.themeSpec.borderSubtle : "#20FFFFFF"
                 TextInput {
                     id: autoEqNameInput
                     anchors.fill: parent; anchors.margins: 7
                     verticalAlignment: TextInput.AlignVCenter
-                    color: "#FFFFFF"; font.pixelSize: 12; selectByMouse: true
+                    color: root.themeSpec ? root.themeSpec.textPrimary : "#FFFFFF"
+                    font.family: Theme.fontFamily; font.pixelSize: 12; selectByMouse: true
                     Text {
-                        anchors.fill: parent; verticalAlignment: Text.AlignVCenter
+                        anchors.fill: parent; verticalAlignment: TextInput.AlignVCenter
                         text: "预设名（可选，如 HD600 / 桌面音箱）"
-                        color: "#5E5E66"; font.pixelSize: 11; visible: parent.text === ""
+                        color: root.themeSpec ? root.themeSpec.textMuted : "#5E5E66"
+                        font.family: Theme.fontFamily; font.pixelSize: 11; visible: parent.text === ""
                     }
                 }
             }
 
             Rectangle {
-                Layout.fillWidth: true; Layout.fillHeight: true; radius: 8; color: "#141518"; border.width: 1; border.color: "#20FFFFFF"
+                Layout.fillWidth: true; Layout.fillHeight: true; radius: 8
+                color: root.cardInsetBg
+                border.width: 1
+                border.color: root.themeSpec ? root.themeSpec.borderSubtle : "#20FFFFFF"
                 ScrollView {
                     anchors.fill: parent; anchors.margins: 6
                     TextArea {
                         id: autoEqTextArea
-                        color: "#DCE0E8"; font.pixelSize: 11; font.family: "Consolas"
+                        color: root.themeSpec ? root.themeSpec.textPrimary : "#DCE0E8"
+                        font.pixelSize: 11; font.family: "Consolas"
                         placeholderText: "Preamp: -4.2 dB\nFilter 1: ON PK Fc 105 Hz Gain -2.3 dB Q 0.71"
-                        placeholderTextColor: "#50525A"
+                        placeholderTextColor: root.themeSpec ? root.themeSpec.textMuted : "#50525A"
                         background: null
                         wrapMode: TextArea.Wrap
                     }
@@ -887,13 +1269,25 @@ Item {
                 Layout.fillWidth: true
                 Item { Layout.fillWidth: true }
                 Rectangle {
-                    width: 64; height: 28; radius: 7; color: "#18FFFFFF"
-                    Text { anchors.centerIn: parent; text: "取消"; color: "#C8C8CE"; font.pixelSize: 11 }
+                    width: 64; height: 28; radius: 7
+                    color: root.controlBg
+                    Text {
+                        anchors.centerIn: parent
+                        text: "取消"
+                        color: root.themeSpec ? root.themeSpec.textSecondary : "#C8C8CE"
+                        font.family: Theme.fontFamily; font.pixelSize: 11
+                    }
                     MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: autoEqDialog.close() }
                 }
                 Rectangle {
-                    width: 72; height: 28; radius: 7; color: "#EBEBF0"
-                    Text { anchors.centerIn: parent; text: "导入应用"; color: "#141416"; font.pixelSize: 11; font.weight: Font.DemiBold }
+                    width: 72; height: 28; radius: 7
+                    color: root.lightSurface ? "#191A1E" : "#EBEBF0"
+                    Text {
+                        anchors.centerIn: parent
+                        text: "导入应用"
+                        color: root.lightSurface ? "#FFFFFF" : "#141416"
+                        font.family: Theme.fontFamily; font.pixelSize: 11; font.weight: Font.DemiBold
+                    }
                     MouseArea {
                         anchors.fill: parent; cursorShape: Qt.PointingHandCursor
                         onClicked: {

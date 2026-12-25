@@ -1,14 +1,22 @@
 import QtQuick
 import QtQuick.Effects
+import "../theme"
 
+// CreamButton 2.0 — Bidirectional Floating Capsule Melt
+//  - Fixed layout slot width (NEVER shoves neighboring buttons sideways!)
+//  - Supports meltDirection: "down" (top titlebar/detail bar) or "up" (bottom PlayerBar)
+//  - 450 ms calm hover delay, OutQuint floating pill expansion, theme-aware surfaceRaised fill,
+//    and independent soft elevation shadow (zero layer.enabled flicker!).
 Item {
     id: root
+
+    property var themeSpec: Theme.spec(appController.themeId)
 
     property string iconName: ""
     property string label: ""
     property int iconSize: 16
-    property color iconColor: "#C8C8CE"
-    property color activeIconColor: "#FFFFFF"
+    property color iconColor: themeSpec ? themeSpec.iconDefault : "#B8BAC4"
+    property color activeIconColor: themeSpec ? themeSpec.iconActive : "#FFFFFF"
     property bool active: false
     property bool enabledBtn: true
     property bool hasBadgeDot: false
@@ -17,33 +25,29 @@ Item {
     property int baseWidth: 32
     property int baseHeight: 32
     property int meltedHeight: 56
+    property string meltDirection: "down" // "down" | "up"
 
     // Optional shared group state: QtObject { property var meltedButton: null }
-    // Allows sibling CreamButtons in the same Row to react with gentle squeeze elasticity.
     property var groupState: null
 
     signal clicked()
 
     property bool melted: false
 
+    readonly property bool meltUp: meltDirection === "up"
+    readonly property bool lightSurface: Boolean(themeSpec && themeSpec.isLight)
     readonly property bool isSqueezedNeighbor: groupState !== null &&
                                                groupState.meltedButton !== null &&
                                                groupState.meltedButton !== root
     readonly property int targetMeltedWidth: Math.max(68, Math.ceil(labelMetric.implicitWidth) + 22)
 
-    implicitWidth: melted ? targetMeltedWidth : baseWidth
+    // Strictly fixed layout slot — zero neighbor shifting!
+    implicitWidth: baseWidth
     implicitHeight: baseHeight
-    width: implicitWidth
+    width: baseWidth
     height: baseHeight
-    z: melted ? 150 : 1
+    z: melted ? 220 : (btnMouse.containsMouse ? 20 : 1)
     opacity: enabledBtn ? 1.0 : 0.36
-
-    Behavior on width {
-        NumberAnimation {
-            duration: root.melted ? 420 : 240
-            easing.type: root.melted ? Easing.OutQuint : Easing.OutCubic
-        }
-    }
 
     onMeltedChanged: {
         if (!groupState) return
@@ -60,18 +64,19 @@ Item {
         }
     }
 
-    // Hidden metric for exact melted width
+    // Hidden metric for exact melted pill width
     Text {
         id: labelMetric
         visible: false
         text: root.label
+        font.family: Theme.fontFamily
         font.pixelSize: 11
         font.weight: Font.Medium
     }
 
     Timer {
         id: meltTimer
-        interval: 800
+        interval: 450
         repeat: false
         onTriggered: {
             if (btnMouse.containsMouse && !btnMouse.pressed && root.enabledBtn && root.label !== "") {
@@ -80,56 +85,91 @@ Item {
         }
     }
 
-    // Visual body anchored strictly to top so the upper edge NEVER moves while the lower edge melts downward
+    // Floating capsule body expanding smoothly downward or upward from the fixed slot
     Item {
         id: creamBody
-        anchors.top: parent.top
-        anchors.left: parent.left
-        anchors.right: parent.right
+        x: Math.round((root.baseWidth - width) * 0.5)
+        y: root.meltUp ? (root.baseHeight - height) : 0
+        width: root.melted ? root.targetMeltedWidth : root.baseWidth
         height: root.melted ? root.meltedHeight : root.baseHeight
-        scale: btnMouse.pressed ? 0.93 : (root.isSqueezedNeighbor ? 0.94 : 1.0)
-        transformOrigin: Item.Top
+        scale: btnMouse.pressed ? 0.93 : (root.isSqueezedNeighbor ? 0.95 : 1.0)
+        transformOrigin: root.meltUp ? Item.Bottom : Item.Top
 
+        Behavior on width {
+            NumberAnimation {
+                duration: root.melted ? 360 : 210
+                easing.type: root.melted ? Easing.OutQuint : Easing.OutCubic
+            }
+        }
         Behavior on height {
             NumberAnimation {
-                duration: root.melted ? 440 : 240
+                duration: root.melted ? 380 : 210
                 easing.type: root.melted ? Easing.OutQuint : Easing.OutCubic
             }
         }
         Behavior on scale {
-            NumberAnimation { duration: 220; easing.type: Easing.OutCubic }
+            NumberAnimation { duration: 190; easing.type: Easing.OutCubic }
         }
 
-        // Soft ambient shadow when melted open
+        // Independent smooth elevation drop shadow (zero layer.enabled toggle flicker!)
+        Item {
+            anchors.fill: parent
+            anchors.margins: -20
+            opacity: root.melted ? (root.lightSurface ? 0.42 : 0.72) : 0.0
+            visible: opacity > 0.01
+            Behavior on opacity { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
+
+            Item {
+                id: pillShadowStage
+                anchors.fill: parent
+                visible: false
+                layer.enabled: true
+
+                Rectangle {
+                    x: 20
+                    y: 20 + (root.meltUp ? 3 : 5)
+                    width: creamBody.width
+                    height: creamBody.height
+                    radius: 11
+                    color: root.themeSpec ? root.themeSpec.shadowColor : "#88000000"
+                }
+            }
+
+            MultiEffect {
+                anchors.fill: parent
+                source: pillShadowStage
+                blurEnabled: true
+                blurMax: 20
+                blur: 0.68
+            }
+        }
+
+        // Main capsule surface
         Rectangle {
             id: bgShape
             anchors.fill: parent
             radius: root.melted ? 11 : 7
             color: root.melted
-                   ? "#F22B2D35"
+                   ? (root.themeSpec ? root.themeSpec.surfaceRaised : "#F624262E")
                    : (root.active
-                      ? "#24FFFFFF"
-                      : (btnMouse.containsMouse && root.enabledBtn ? "#1AFFFFFF" : "transparent"))
+                      ? (root.lightSurface ? "#1A191A1E" : "#22FFFFFF")
+                      : (btnMouse.containsMouse && root.enabledBtn
+                         ? (root.themeSpec ? root.themeSpec.surfaceHover : "#18FFFFFF")
+                         : "transparent"))
             border.width: root.melted || root.active ? 1 : 0
-            border.color: root.melted ? "#34FFFFFF" : "#22FFFFFF"
+            border.color: root.melted
+                          ? (root.themeSpec ? root.themeSpec.borderHighlight : "#2CFFFFFF")
+                          : (root.themeSpec ? root.themeSpec.borderSubtle : "#1CFFFFFF")
 
-            Behavior on radius { NumberAnimation { duration: 300; easing.type: Easing.OutCubic } }
-            Behavior on color { ColorAnimation { duration: 200 } }
-
-            layer.enabled: root.melted
-            layer.effect: MultiEffect {
-                shadowEnabled: true
-                shadowColor: "#88000000"
-                shadowBlur: 0.65
-                shadowVerticalOffset: 6
-            }
+            Behavior on radius { NumberAnimation { duration: 260; easing.type: Easing.OutCubic } }
+            Behavior on color { ColorAnimation { duration: 170 } }
         }
 
-        // Icon stays anchored calmly in the upper 32px slot
+        // Icon stays anchored calmly in the original baseHeight slot (top when down, bottom when up)
         Item {
-            anchors.top: parent.top
-            anchors.left: parent.left
-            anchors.right: parent.right
+            x: 0
+            y: root.meltUp ? (creamBody.height - root.baseHeight) : 0
+            width: creamBody.width
             height: root.baseHeight
 
             SvgIcon {
@@ -155,23 +195,25 @@ Item {
             }
         }
 
-        // Description label softly reveals in the melted lower zone
+        // Description label softly reveals in the melted zone (lower when down, upper when up)
         Text {
             anchors.horizontalCenter: parent.horizontalCenter
-            anchors.bottom: parent.bottom
-            anchors.bottomMargin: root.melted ? 7 : 12
-            width: Math.max(0, parent.width - 12)
+            y: root.meltUp
+               ? (root.melted ? 7 : 12)
+               : (creamBody.height - implicitHeight - (root.melted ? 7 : 12))
+            width: Math.max(0, creamBody.width - 12)
             horizontalAlignment: Text.AlignHCenter
             text: root.label
-            color: "#ECECF2"
+            color: root.themeSpec ? root.themeSpec.textPrimary : "#ECECF2"
+            font.family: Theme.fontFamily
             font.pixelSize: 11
             font.weight: Font.Medium
             elide: Text.ElideRight
             opacity: root.melted ? 1.0 : 0.0
             visible: opacity > 0.01
 
-            Behavior on opacity { NumberAnimation { duration: root.melted ? 260 : 120; easing.type: Easing.OutCubic } }
-            Behavior on anchors.bottomMargin { NumberAnimation { duration: 320; easing.type: Easing.OutQuint } }
+            Behavior on opacity { NumberAnimation { duration: root.melted ? 220 : 110; easing.type: Easing.OutCubic } }
+            Behavior on y { NumberAnimation { duration: 280; easing.type: Easing.OutQuint } }
         }
 
         MouseArea {
