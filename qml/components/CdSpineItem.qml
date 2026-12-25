@@ -338,14 +338,22 @@ Item {
                 }
 
                 Image {
+                    id: coverImg
                     anchors.fill: parent
                     source: root.coverUrl
                     fillMode: Image.PreserveAspectCrop
-                    asynchronous: true
+                    asynchronous: false
+                    cache: false
                     mipmap: true
                     smooth: true
                     sourceSize: Qt.size(384, 384)
-                    visible: root.coverUrl !== ""
+                    opacity: (root.coverUrl !== "" && status === Image.Ready) ? 1.0 : 0.0
+                    onStatusChanged: {
+                        if (status === Image.Ready) {
+                            coverSource.layer.enabled = false
+                            coverSource.layer.enabled = true
+                        }
+                    }
                 }
             }
 
