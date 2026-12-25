@@ -173,7 +173,7 @@ Item {
     FileDialog {
         id: lyricFileDialog
         title: "导入本地歌词文件"
-        nameFilters: ["歌词文件 (*.ttml *.elrc *.lrc *.txt)", "所有文件 (*)"]
+        nameFilters: ["歌词文件 (*.ttml *.yrc *.elrc *.lrc *.txt)", "所有文件 (*)"]
         onAccepted: appController.importLyricFile(selectedFile)
     }
 
@@ -805,7 +805,7 @@ Item {
                     highlightRangeMode: (!root.userScrolling && lyricModel.isSynced)
                                         ? ListView.StrictlyEnforceRange
                                         : ListView.NoHighlightRange
-                    highlightMoveDuration: 420
+                    highlightMoveDuration: 520
 
                     onMovementStarted: root.engageUserScroll()
 
@@ -913,7 +913,8 @@ Item {
                                     }
                                 }
 
-                                // Word-by-word luminous soft sweep
+                                // Apple Music signature word-by-word sweep:
+                                // actively sung character smoothly enlarges, floats gently upward & blooms softly!
                                 Flow {
                                     width: parent.width
                                     visible: !lineDelegate.isInterlude && lineDelegate.isActive && lineDelegate.hasWords
@@ -923,7 +924,9 @@ Item {
                                         model: (lineDelegate.isActive && lineDelegate.hasWords) ? lineDelegate.words : []
 
                                         Item {
+                                            id: wordSlot
                                             required property var modelData
+                                            readonly property real durMs: Math.max(80, modelData.endMs - modelData.startMs)
                                             readonly property real wordProg: {
                                                 var pos = lyricModel.currentPositionMs
                                                 var s = modelData.startMs
@@ -932,31 +935,76 @@ Item {
                                                 if (pos >= e || e <= s) return 1.0
                                                 return (pos - s) / (e - s)
                                             }
-                                            width: wordBase.implicitWidth
-                                            height: wordBase.implicitHeight + 2
+                                            readonly property bool isSinging: wordProg > 0.0 && wordProg < 1.0
+                                            readonly property bool isDone: wordProg >= 1.0
+                                            readonly property bool isLongNote: durMs >= 580
+                                            readonly property real maxScaleDelta: (modelData.text.trim().length <= 2) ? 0.14 : 0.085
 
-                                            Text {
-                                                id: wordBase
-                                                y: -wordProg * 1.3
-                                                text: modelData.text
-                                                color: "#5CFFFFFF"
-                                                font.pixelSize: lyricsColumn.lyricFontSize
-                                                font.weight: Font.Bold
+                                            // Elastic attack -> proud sustain -> gentle settle envelope
+                                            readonly property real targetLift: {
+                                                if (wordProg <= 0.0) return 0.0
+                                                if (wordProg >= 1.0) return 0.14
+                                                var attack = Math.sin(Math.min(1.0, wordProg / 0.26) * Math.PI * 0.5)
+                                                var tail = wordProg > 0.80 ? (1.0 - ((wordProg - 0.80) / 0.20) * 0.42) : 1.0
+                                                return attack * tail
+                                            }
+                                            property real smoothLift: targetLift
+                                            Behavior on smoothLift {
+                                                NumberAnimation { duration: 145; easing.type: Easing.OutCubic }
                                             }
 
-                                            Item {
-                                                anchors.left: parent.left
-                                                anchors.top: parent.top
-                                                anchors.bottom: parent.bottom
-                                                width: wordBase.implicitWidth * wordProg
-                                                clip: true
+                                            width: wordBase.implicitWidth
+                                            height: wordBase.implicitHeight + 6
+                                            z: isSinging ? 20 : (isDone ? 5 : 1)
 
+                                            Item {
+                                                id: glyphMotion
+                                                anchors.left: parent.left
+                                                anchors.right: parent.right
+                                                anchors.bottom: parent.bottom
+                                                height: wordBase.implicitHeight
+                                                transformOrigin: Item.Bottom
+                                                scale: 1.0 + wordSlot.maxScaleDelta * wordSlot.smoothLift
+                                                y: -3.8 * wordSlot.smoothLift
+
+                                                // Subtle luminous vocal bloom behind actively sung syllable
                                                 Text {
-                                                    y: -wordProg * 1.3
-                                                    text: modelData.text
+                                                    anchors.centerIn: wordBase
+                                                    text: wordSlot.modelData.text
                                                     color: "#FFFFFF"
                                                     font.pixelSize: lyricsColumn.lyricFontSize
                                                     font.weight: Font.Bold
+                                                    scale: wordSlot.isLongNote ? 1.07 : 1.04
+                                                    opacity: wordSlot.isSinging
+                                                             ? ((wordSlot.isLongNote ? 0.30 : 0.20) * wordSlot.smoothLift)
+                                                             : 0.0
+                                                    visible: opacity > 0.01
+                                                    Behavior on opacity { NumberAnimation { duration: 160 } }
+                                                }
+
+                                                // Upcoming translucent base glyph
+                                                Text {
+                                                    id: wordBase
+                                                    text: wordSlot.modelData.text
+                                                    color: "#52FFFFFF"
+                                                    font.pixelSize: lyricsColumn.lyricFontSize
+                                                    font.weight: Font.Bold
+                                                }
+
+                                                // Liquid left-to-right bright white fill
+                                                Item {
+                                                    anchors.left: parent.left
+                                                    anchors.top: parent.top
+                                                    anchors.bottom: parent.bottom
+                                                    width: wordBase.implicitWidth * wordSlot.wordProg
+                                                    clip: true
+
+                                                    Text {
+                                                        text: wordSlot.modelData.text
+                                                        color: "#FFFFFF"
+                                                        font.pixelSize: lyricsColumn.lyricFontSize
+                                                        font.weight: Font.Bold
+                                                    }
                                                 }
                                             }
                                         }

@@ -566,6 +566,199 @@ LyricDocument parseLrcOrPlain(const QString& text) {
     insertInterludes(doc);
     finalizeDocumentFlags(doc);
     doc.format = doc.isWordByWord ? LyricFormat::EnhancedLrc : LyricFormat::Lrc;
+
+    // Synthesize natural character/word timing for plain line-synced LRC so EVERY synced song
+    // gets Apple Music's smooth per-character lift-and-enlarge wave (while preserving doc.format/isWordByWord).
+    for (auto& line : doc.lines) {
+        if (line.isInterlude || !line.words.isEmpty() || line.text.trimmed().isEmpty()) {
+            continue;
+        }
+        const std::int64_t lineDur = std::max<std::int64_t>(400, line.endMs - line.startMs);
+        QStringList tokens;
+        QVector<double> weights;
+
+        const QString s = line.text;
+        int idx = 0;
+        while (idx < s.size()) {
+            const QChar ch = s[idx];
+            const ushort u = ch.unicode();
+            const bool isCjk = (u >= 0x3040 && u <= 0x30FF) ||
+                               (u >= 0x4E00 && u <= 0x9FFF) ||
+                               (u >= 0x3400 && u <= 0x4DBF) ||
+                               (u >= 0xAC00 && u <= 0xD7AF);
+            if (isCjk) {
+                QString tok(ch);
+                ++idx;
+                double w = 1.0;
+                // Attach immediate trailing punctuation/whitespace cleanly without extra jump
+                while (idx < s.size() && (s[idx].isPunct() || s[idx].isSpace())) {
+                    tok += s[idx];
+                    w += s[idx].isSpace() ? 0.35 : 0.45;
+                    ++idx;
+                }
+                tokens.push_back(tok);
+                weights.push_back(w);
+            } else {
+                QString tok;
+                while (idx < s.size()) {
+                    const QChar c2 = s[idx];
+                    const ushort u2 = c2.unicode();
+                    const bool c2Cjk = (u2 >= 0x3040 && u2 <= 0x30FF) ||
+                                       (u2 >= 0x4E00 && u2 <= 0x9FFF) ||
+                                       (u2 >= 0x3400 && u2 <= 0x4DBF) ||
+                                       (u2 >= 0xAC00 && u2 <= 0xD7AF);
+                    if (c2Cjk) break;
+                    tok += c2;
+                    ++idx;
+                    if (c2.isSpace()) break;
+                }
+                if (!tok.isEmpty()) {
+                    tokens.push_back(tok);
+                    weights.push_back(std::max(0.85, std::min(2.6, tok.trimmed().size() * 0.34)));
+                }
+            }
+        }
+
+        if (tokens.isEmpty()) continue;
+
+        double totalWeight = 0.0;
+        for (double w : weights) totalWeight += w;
+        if (totalWeight <= 0.0) totalWeight = static_cast<double>(tokens.size());
+
+        // Cap active singing span so trailing instrumental silence inside a long line doesn't stall the last char
+        const std::int64_t naturalMaxMs = static_cast<std::int64_t>(totalWeight * 430.0) + 650;
+        const std::int64_t activeSpanMs = std::clamp<std::int64_t>(
+            std::min<std::int64_t>(static_cast<std::int64_t>(lineDur * 0.90), naturalMaxMs),
+            std::min<std::int64_t>(lineDur, 500),
+            lineDur
+        );
+
+        double acc = 0.0;
+        line.words.reserve(tokens.size());
+        for (int ti = 0; ti < tokens.size(); ++ti) {
+            LyricWord lw;
+            lw.text = tokens[ti];
+            lw.startMs = line.startMs + static_cast<std::int64_t>(std::llround((acc / totalWeight) * activeSpanMs));
+            acc += weights[ti];
+            lw.endMs = line.startMs + static_cast<std::int64_t>(std::llround((acc / totalWeight) * activeSpanMs));
+            if (lw.endMs <= lw.startMs + 40) lw.endMs = lw.startMs + 40;
+            line.words.push_back(std::move(lw));
+        }
+    }
+
+    return doc;
+}
+
+// Parses NetEase Cloud Music YRC word-by-word karaoke format:
+//   [lineStartMs,lineDurMs](wordStartMs,wordDurMs,0)字(wordStartMs,wordDurMs,0)字...
+// Also supports optional bundled ---TLYRIC--- / ---ROMALRC--- sections for translation & romaji.
+LyricDocument parseYrc(const QString& rawText) {
+    LyricDocument doc;
+
+    QString yrcSection = rawText;
+    QString tlyricSection;
+    QString romaSection;
+
+    const qsizetype tIdx = yrcSection.indexOf(QStringLiteral("\n---TLYRIC---\n"));
+    if (tIdx >= 0) {
+        tlyricSection = yrcSection.mid(tIdx + 14);
+        yrcSection = yrcSection.left(tIdx);
+        const qsizetype rInT = tlyricSection.indexOf(QStringLiteral("\n---ROMALRC---\n"));
+        if (rInT >= 0) {
+            romaSection = tlyricSection.mid(rInT + 15);
+            tlyricSection = tlyricSection.left(rInT);
+        }
+    } else {
+        const qsizetype rIdx = yrcSection.indexOf(QStringLiteral("\n---ROMALRC---\n"));
+        if (rIdx >= 0) {
+            romaSection = yrcSection.mid(rIdx + 15);
+            yrcSection = yrcSection.left(rIdx);
+        }
+    }
+
+    static const QRegularExpression lineRe(QStringLiteral(R"(^\s*\[(\d+)\s*,\s*(\d+)\]\s*(.*)$)"));
+    static const QRegularExpression wordRe(QStringLiteral(R"(\((\d+)\s*,\s*(\d+)\s*,\s*\d+\)([^\(]*))"));
+
+    const QStringList rawLines = yrcSection.split(QLatin1Char('\n'));
+    for (const QString& rawLine : rawLines) {
+        const QString trimmed = rawLine.trimmed();
+        if (trimmed.isEmpty() || trimmed.startsWith(QLatin1Char('{'))) {
+            continue; // Skip NetEase JSON credit headers
+        }
+        const auto lm = lineRe.match(trimmed);
+        if (!lm.hasMatch()) continue;
+
+        const std::int64_t lineStart = lm.captured(1).toLongLong();
+        const std::int64_t lineDur = lm.captured(2).toLongLong();
+        const QString body = lm.captured(3);
+
+        LyricLine line;
+        line.startMs = lineStart;
+        line.endMs = lineStart + std::max<std::int64_t>(200, lineDur);
+
+        auto wit = wordRe.globalMatch(body);
+        QString fullText;
+        while (wit.hasNext()) {
+            const auto wm = wit.next();
+            const std::int64_t ws = wm.captured(1).toLongLong();
+            const std::int64_t wd = wm.captured(2).toLongLong();
+            const QString wt = wm.captured(3);
+            if (wt.isEmpty()) continue;
+
+            LyricWord lw;
+            lw.startMs = ws;
+            lw.endMs = ws + std::max<std::int64_t>(45, wd);
+            lw.text = wt;
+            fullText += wt;
+            line.words.push_back(std::move(lw));
+        }
+
+        line.text = fullText.trimmed();
+        if (line.text.isEmpty() && line.words.isEmpty()) continue;
+        if (!line.words.isEmpty()) {
+            line.endMs = std::max(line.endMs, line.words.last().endMs);
+        }
+        doc.lines.push_back(std::move(line));
+    }
+
+    if (doc.lines.isEmpty()) {
+        return {};
+    }
+
+    std::stable_sort(doc.lines.begin(), doc.lines.end(), [](const LyricLine& a, const LyricLine& b) {
+        return a.startMs < b.startMs;
+    });
+
+    // Attach optional translation / romaji LRC lines by nearest timestamp
+    auto attachSubLrc = [&](const QString& subText, bool isRomaji) {
+        if (subText.trimmed().isEmpty()) return;
+        const LyricDocument subDoc = parseLrcOrPlain(subText);
+        if (!subDoc.isSynced) return;
+        for (const auto& sl : subDoc.lines) {
+            if (sl.isInterlude || sl.text.trimmed().isEmpty()) continue;
+            int bestIdx = -1;
+            std::int64_t bestDiff = 1400;
+            for (int i = 0; i < doc.lines.size(); ++i) {
+                const std::int64_t diff = std::abs(doc.lines[i].startMs - sl.startMs);
+                if (diff < bestDiff) {
+                    bestDiff = diff;
+                    bestIdx = i;
+                }
+            }
+            if (bestIdx >= 0) {
+                if (isRomaji) doc.lines[bestIdx].romaji = sl.text.trimmed();
+                else doc.lines[bestIdx].translation = sl.text.trimmed();
+            }
+        }
+    };
+
+    attachSubLrc(tlyricSection, false);
+    attachSubLrc(romaSection, true);
+
+    doc.isSynced = true;
+    insertInterludes(doc);
+    finalizeDocumentFlags(doc);
+    doc.format = LyricFormat::Yrc;
     return doc;
 }
 
@@ -629,6 +822,15 @@ LyricDocument LyricParser::parseText(const QString& text, const QString& fileHin
         LyricDocument ttml = parseTtml(trimmed);
         if (!ttml.isEmpty()) {
             return ttml;
+        }
+    }
+
+    static const QRegularExpression yrcProbeRe(QStringLiteral(R"(\[\d+\s*,\s*\d+\]\s*\(\d+\s*,\s*\d+\s*,\s*\d+\))"));
+    const bool isYrcHint = fileHint.endsWith(QStringLiteral(".yrc"), Qt::CaseInsensitive);
+    if (isYrcHint || yrcProbeRe.match(trimmed).hasMatch()) {
+        LyricDocument yrc = parseYrc(trimmed);
+        if (!yrc.isEmpty()) {
+            return yrc;
         }
     }
 

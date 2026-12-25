@@ -28,7 +28,8 @@ enum class LyricFormat {
     Plain,
     Lrc,
     EnhancedLrc,
-    Ttml
+    Ttml,
+    Yrc
 };
 
 enum class LyricSource {
@@ -36,6 +37,7 @@ enum class LyricSource {
     LocalSidecar,
     EmbeddedTag,
     LocalCache,
+    RemoteNetEase,
     RemoteLrcLib,
     UserImported
 };

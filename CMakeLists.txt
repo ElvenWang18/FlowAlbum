@@ -38,6 +38,8 @@ qt_add_executable(FlowAlbum
     src/audio/PcmResampler44to48.h
     src/audio/BiquadEq.h
     src/audio/BiquadEq.cpp
+    src/audio/UniversalTrackSource.h
+    src/audio/UniversalTrackSource.cpp
     src/audio/GaplessAudioEngine.h
     src/audio/GaplessAudioEngine.cpp
     src/cd/CdTypes.h
@@ -189,7 +191,7 @@ target_link_libraries(FlowAlbum PRIVATE
 )
 
 if (WIN32)
-    target_link_libraries(FlowAlbum PRIVATE ole32 winmm uuid ksuser user32)
+    target_link_libraries(FlowAlbum PRIVATE ole32 winmm uuid ksuser user32 mfplat mfreadwrite mfuuid propsys)
     set_target_properties(FlowAlbum PROPERTIES
         WIN32_EXECUTABLE TRUE
     )
@@ -214,6 +216,8 @@ add_executable(FlowAlbumTests
     src/audio/PcmResampler44to48.h
     src/audio/BiquadEq.h
     src/audio/BiquadEq.cpp
+    src/audio/UniversalTrackSource.h
+    src/audio/UniversalTrackSource.cpp
     src/audio/GaplessAudioEngine.h
     src/audio/GaplessAudioEngine.cpp
     src/cd/CdTypes.h
@@ -251,6 +255,6 @@ target_link_libraries(FlowAlbumTests PRIVATE
     Qt6::Network
 )
 if (WIN32)
-    target_link_libraries(FlowAlbumTests PRIVATE ole32 winmm uuid ksuser)
+    target_link_libraries(FlowAlbumTests PRIVATE ole32 winmm uuid ksuser mfplat mfreadwrite mfuuid propsys)
 endif()
 add_test(NAME CoreSmokeTest COMMAND FlowAlbumTests)

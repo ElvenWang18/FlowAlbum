@@ -102,6 +102,7 @@ void LyricService::requestLyrics(const LyricQuery& query, bool forceRefresh) {
             const QString base = audioFi.completeBaseName();
             const QStringList sidecarExts = {
                 QStringLiteral(".ttml"),
+                QStringLiteral(".yrc"),
                 QStringLiteral(".elrc"),
                 QStringLiteral(".lrc"),
                 QStringLiteral(".txt")
@@ -142,6 +143,7 @@ void LyricService::requestLyrics(const LyricQuery& query, bool forceRefresh) {
         if (!forceRefresh) {
             const QStringList cacheExts = {
                 QStringLiteral(".ttml"),
+                QStringLiteral(".yrc"),
                 QStringLiteral(".elrc"),
                 QStringLiteral(".lrc"),
                 QStringLiteral(".txt")
@@ -206,11 +208,18 @@ void LyricService::requestLyrics(const LyricQuery& query, bool forceRefresh) {
 
                 if (res.success) {
                     QFile::remove(missPath);
+                    const LyricSource remoteSrc = (res.providerName == QStringLiteral("netease"))
+                                                      ? LyricSource::RemoteNetEase
+                                                      : LyricSource::RemoteLrcLib;
                     if (!res.syncedLyrics.isEmpty()) {
-                        const QString savePath = cDir.filePath(cacheKey + QStringLiteral(".lrc"));
+                        const QString ext = res.isYrc ? QStringLiteral(".yrc") : QStringLiteral(".lrc");
+                        if (res.isYrc) {
+                            QFile::remove(cDir.filePath(cacheKey + QStringLiteral(".lrc")));
+                        }
+                        const QString savePath = cDir.filePath(cacheKey + ext);
                         writeAtomicFile(savePath, res.syncedLyrics.toUtf8());
                         LyricDocument doc = LyricParser::parseText(res.syncedLyrics, savePath);
-                        doc.source = LyricSource::RemoteLrcLib;
+                        doc.source = remoteSrc;
                         doc.sourcePath = savePath;
                         emit lyricsReady(static_cast<qint64>(query.trackId), doc);
                         return;
@@ -219,7 +228,7 @@ void LyricService::requestLyrics(const LyricQuery& query, bool forceRefresh) {
                         const QString savePath = cDir.filePath(cacheKey + QStringLiteral(".txt"));
                         writeAtomicFile(savePath, res.plainLyrics.toUtf8());
                         LyricDocument doc = LyricParser::parseText(res.plainLyrics, savePath);
-                        doc.source = LyricSource::RemoteLrcLib;
+                        doc.source = remoteSrc;
                         doc.sourcePath = savePath;
                         emit lyricsReady(static_cast<qint64>(query.trackId), doc);
                         return;
@@ -228,7 +237,7 @@ void LyricService::requestLyrics(const LyricQuery& query, bool forceRefresh) {
                         const QString instPath = cDir.filePath(cacheKey + QStringLiteral(".inst"));
                         writeAtomicFile(instPath, QByteArrayLiteral("instrumental"));
                         LyricDocument doc;
-                        doc.source = LyricSource::RemoteLrcLib;
+                        doc.source = remoteSrc;
                         doc.isInstrumental = true;
                         emit lyricsReady(static_cast<qint64>(query.trackId), doc);
                         return;
@@ -262,13 +271,14 @@ bool LyricService::importLocalLyrics(const LyricQuery& query, const QString& lyr
     const QString cacheKey = makeCacheKey(query);
     const QDir cDir(m_cacheDir);
     // Clear previous cached variants for this track
-    for (const QString& ext : {QStringLiteral(".ttml"), QStringLiteral(".elrc"), QStringLiteral(".lrc"),
+    for (const QString& ext : {QStringLiteral(".ttml"), QStringLiteral(".yrc"), QStringLiteral(".elrc"), QStringLiteral(".lrc"),
                                QStringLiteral(".txt"), QStringLiteral(".miss"), QStringLiteral(".inst")}) {
         QFile::remove(cDir.filePath(cacheKey + ext));
     }
 
     QString saveExt = QStringLiteral(".lrc");
     if (doc.format == LyricFormat::Ttml) saveExt = QStringLiteral(".ttml");
+    else if (doc.format == LyricFormat::Yrc) saveExt = QStringLiteral(".yrc");
     else if (doc.format == LyricFormat::EnhancedLrc) saveExt = QStringLiteral(".elrc");
     else if (doc.format == LyricFormat::Plain) saveExt = QStringLiteral(".txt");
 

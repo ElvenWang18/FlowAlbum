@@ -280,7 +280,7 @@ Window {
                     }
                 }
 
-                // Word-by-word sweep line
+                // Apple Music style word-by-word sweep with gentle character enlarge + float
                 Flow {
                     anchors.horizontalCenter: parent.horizontalCenter
                     width: Math.min(parent.width, implicitWidth)
@@ -291,6 +291,7 @@ Window {
                         model: lyricModel.activeLineWords
 
                         Item {
+                            id: dWordSlot
                             required property var modelData
                             readonly property real wordProgress: {
                                 var pos = lyricModel.currentPositionMs
@@ -300,33 +301,57 @@ Window {
                                 if (pos >= e || e <= s) return 1.0
                                 return (pos - s) / (e - s)
                             }
-                            width: baseWordText.implicitWidth
-                            height: baseWordText.implicitHeight
-
-                            Text {
-                                id: baseWordText
-                                text: modelData.text
-                                color: "#C8FFFFFF"
-                                font.pixelSize: appController.desktopLyricFontSize
-                                font.weight: Font.Bold
-                                style: Text.Outline
-                                styleColor: "#E8000000"
+                            readonly property real maxScaleDelta: (modelData.text.trim().length <= 2) ? 0.11 : 0.07
+                            readonly property real targetLift: {
+                                if (wordProgress <= 0.0) return 0.0
+                                if (wordProgress >= 1.0) return 0.12
+                                var attack = Math.sin(Math.min(1.0, wordProgress / 0.28) * Math.PI * 0.5)
+                                var tail = wordProgress > 0.80 ? (1.0 - ((wordProgress - 0.80) / 0.20) * 0.40) : 1.0
+                                return attack * tail
                             }
+                            property real smoothLift: targetLift
+                            Behavior on smoothLift {
+                                NumberAnimation { duration: 140; easing.type: Easing.OutCubic }
+                            }
+
+                            width: baseWordText.implicitWidth
+                            height: baseWordText.implicitHeight + 5
+                            z: (wordProgress > 0.0 && wordProgress < 1.0) ? 20 : 1
 
                             Item {
                                 anchors.left: parent.left
-                                anchors.top: parent.top
+                                anchors.right: parent.right
                                 anchors.bottom: parent.bottom
-                                width: baseWordText.implicitWidth * wordProgress
-                                clip: true
+                                height: baseWordText.implicitHeight
+                                transformOrigin: Item.Bottom
+                                scale: 1.0 + dWordSlot.maxScaleDelta * dWordSlot.smoothLift
+                                y: -2.8 * dWordSlot.smoothLift
 
                                 Text {
-                                    text: modelData.text
-                                    color: Qt.lighter(appController.playingAccentColor, 1.32)
+                                    id: baseWordText
+                                    text: dWordSlot.modelData.text
+                                    color: "#C8FFFFFF"
                                     font.pixelSize: appController.desktopLyricFontSize
                                     font.weight: Font.Bold
                                     style: Text.Outline
-                                    styleColor: "#F0000000"
+                                    styleColor: "#E8000000"
+                                }
+
+                                Item {
+                                    anchors.left: parent.left
+                                    anchors.top: parent.top
+                                    anchors.bottom: parent.bottom
+                                    width: baseWordText.implicitWidth * dWordSlot.wordProgress
+                                    clip: true
+
+                                    Text {
+                                        text: dWordSlot.modelData.text
+                                        color: Qt.lighter(appController.playingAccentColor, 1.32)
+                                        font.pixelSize: appController.desktopLyricFontSize
+                                        font.weight: Font.Bold
+                                        style: Text.Outline
+                                        styleColor: "#F0000000"
+                                    }
                                 }
                             }
                         }

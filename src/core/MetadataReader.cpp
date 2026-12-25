@@ -1,14 +1,24 @@
 #include "MetadataReader.h"
 
+#include "audio/UniversalTrackSource.h"
+
+#include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QProcess>
 #include <QRegularExpression>
+#include <QSet>
+#include <QStandardPaths>
 #include <QStringConverter>
 
 #include "miniaudio.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 
 namespace core {
@@ -425,13 +435,493 @@ void applyFilenameFallbacks(const QString& filePath, ParsedTrackMetadata& meta) 
     }
 }
 
+// =============================================================================
+// UNIVERSAL NATIVE FORMAT PARSERS (MP4/M4A/ALAC/AAC, OGG/Opus, AIFF, APEv2, DSF, ffprobe)
+// =============================================================================
+
+uint16_t readBE16(const unsigned char* p) {
+    return static_cast<uint16_t>((static_cast<uint16_t>(p[0]) << 8) | static_cast<uint16_t>(p[1]));
+}
+
+uint64_t readBE64(const unsigned char* p) {
+    return (static_cast<uint64_t>(readBE32(p)) << 32) | static_cast<uint64_t>(readBE32(p + 4));
+}
+
+uint64_t readLE64(const unsigned char* p) {
+    return static_cast<uint64_t>(readLE32(p)) | (static_cast<uint64_t>(readLE32(p + 4)) << 32);
+}
+
+void parseMp4Ilst(const QByteArray& ilstData, ParsedTrackMetadata& meta, QString* outLyrics = nullptr) {
+    qsizetype pos = 0;
+    const auto* d = reinterpret_cast<const unsigned char*>(ilstData.constData());
+    while (pos + 8 <= ilstData.size()) {
+        const uint32_t atomSize = readBE32(d + pos);
+        if (atomSize < 8 || pos + static_cast<qsizetype>(atomSize) > ilstData.size()) break;
+        const QByteArray atomType = ilstData.mid(pos + 4, 4);
+
+        // Find child 'data' atom inside this metadata entry
+        qsizetype cpos = pos + 8;
+        const qsizetype cend = pos + static_cast<qsizetype>(atomSize);
+        while (cpos + 16 <= cend) {
+            const uint32_t cSize = readBE32(d + cpos);
+            if (cSize < 16 || cpos + static_cast<qsizetype>(cSize) > cend) break;
+            if (ilstData.mid(cpos + 4, 4) == "data") {
+                const uint32_t dataType = readBE32(d + cpos + 8);
+                const QByteArray val = ilstData.mid(cpos + 16, static_cast<qsizetype>(cSize) - 16);
+                const QString strVal = QString::fromUtf8(val).trimmed();
+
+                if (atomType == "\xA9" "nam") meta.title = strVal;
+                else if (atomType == "\xA9" "ART") meta.artist = strVal;
+                else if (atomType == "aART") meta.albumArtist = strVal;
+                else if (atomType == "\xA9" "alb") meta.album = strVal;
+                else if (atomType == "\xA9" "day") {
+                    const int y = parseYearFromText(strVal);
+                    if (y > 0) meta.year = y;
+                } else if (atomType == "\xA9" "lyr" && outLyrics) {
+                    *outLyrics = QString::fromUtf8(val);
+                } else if (atomType == "trkn" && val.size() >= 4) {
+                    const int tn = readBE16(reinterpret_cast<const unsigned char*>(val.constData()) + 2);
+                    if (tn > 0) meta.trackNumber = tn;
+                } else if (atomType == "disk" && val.size() >= 4) {
+                    const int dn = readBE16(reinterpret_cast<const unsigned char*>(val.constData()) + 2);
+                    if (dn > 0) meta.discNumber = dn;
+                } else if (atomType == "covr" && meta.embeddedCoverData.isEmpty() && !val.isEmpty()) {
+                    meta.embeddedCoverData = val;
+                    meta.embeddedCoverMime = (dataType == 14) ? QStringLiteral("image/png") : QStringLiteral("image/jpeg");
+                }
+                break;
+            }
+            cpos += static_cast<qsizetype>(cSize);
+        }
+        pos += static_cast<qsizetype>(atomSize);
+    }
+}
+
+void walkMp4Boxes(QFile& file, qint64 startOffset, qint64 endOffset, ParsedTrackMetadata& meta, QString* outLyrics = nullptr, int depth = 0) {
+    if (depth > 8) return;
+    qint64 pos = startOffset;
+    while (pos + 8 <= endOffset) {
+        if (!file.seek(pos)) break;
+        const QByteArray hdr = file.read(8);
+        if (hdr.size() < 8) break;
+        const auto* h = reinterpret_cast<const unsigned char*>(hdr.constData());
+        uint64_t boxSize = readBE32(h);
+        const QByteArray boxType = hdr.mid(4, 4);
+        qint64 payloadStart = pos + 8;
+        if (boxSize == 1) {
+            const QByteArray ext = file.read(8);
+            if (ext.size() < 8) break;
+            boxSize = readBE64(reinterpret_cast<const unsigned char*>(ext.constData()));
+            payloadStart = pos + 16;
+        } else if (boxSize == 0) {
+            boxSize = static_cast<uint64_t>(endOffset - pos);
+        }
+        if (boxSize < 8 || pos + static_cast<qint64>(boxSize) > endOffset) break;
+        const qint64 boxEnd = pos + static_cast<qint64>(boxSize);
+        const qint64 payloadLen = boxEnd - payloadStart;
+
+        if (boxType == "moov" || boxType == "trak" || boxType == "mdia" ||
+            boxType == "minf" || boxType == "stbl" || boxType == "udta") {
+            walkMp4Boxes(file, payloadStart, boxEnd, meta, outLyrics, depth + 1);
+        } else if (boxType == "meta" && payloadLen > 4) {
+            walkMp4Boxes(file, payloadStart + 4, boxEnd, meta, outLyrics, depth + 1);
+        } else if (boxType == "ilst" && payloadLen > 0 && payloadLen <= 24 * 1024 * 1024) {
+            file.seek(payloadStart);
+            parseMp4Ilst(file.read(payloadLen), meta, outLyrics);
+        } else if (boxType == "mvhd" && payloadLen >= 20 && meta.durationMs <= 0) {
+            file.seek(payloadStart);
+            const QByteArray data = file.read(std::min<qint64>(payloadLen, 36));
+            if (data.size() >= 20) {
+                const auto* d = reinterpret_cast<const unsigned char*>(data.constData());
+                const uint8_t ver = d[0];
+                if (ver == 1 && data.size() >= 32) {
+                    const uint32_t timescale = readBE32(d + 20);
+                    const uint64_t duration = readBE64(d + 24);
+                    if (timescale > 0) meta.durationMs = static_cast<std::int64_t>((duration * 1000ULL) / timescale);
+                } else if (ver == 0) {
+                    const uint32_t timescale = readBE32(d + 12);
+                    const uint32_t duration = readBE32(d + 16);
+                    if (timescale > 0) meta.durationMs = static_cast<std::int64_t>((static_cast<uint64_t>(duration) * 1000ULL) / timescale);
+                }
+            }
+        } else if (boxType == "stsd" && payloadLen >= 36) {
+            file.seek(payloadStart + 8);
+            const QByteArray entry = file.read(std::min<qint64>(payloadLen - 8, 96));
+            if (entry.size() >= 36) {
+                const auto* e = reinterpret_cast<const unsigned char*>(entry.constData());
+                const QByteArray fmt = entry.mid(4, 4);
+                if (fmt == "alac") {
+                    meta.codec = QStringLiteral("ALAC");
+                    meta.bitDepth = 16;
+                } else if (fmt == "mp4a") {
+                    meta.codec = QStringLiteral("AAC");
+                    meta.bitDepth = 16;
+                } else if (fmt == "fLaC") {
+                    meta.codec = QStringLiteral("FLAC");
+                } else if (fmt == "Opus") {
+                    meta.codec = QStringLiteral("OPUS");
+                }
+                if (fmt == "alac" || fmt == "mp4a" || fmt == "fLaC" || fmt == "Opus") {
+                    const uint16_t sampleSize = readBE16(e + 26);
+                    const uint32_t srFixed = readBE32(e + 32);
+                    const int sr = static_cast<int>(srFixed >> 16);
+                    if (sr >= 8000 && sr <= 384000) meta.sampleRate = sr;
+                    if (sampleSize >= 8 && sampleSize <= 32) meta.bitDepth = sampleSize;
+                }
+            }
+        }
+        pos = boxEnd;
+    }
+}
+
+void parseMp4(QFile& file, ParsedTrackMetadata& meta) {
+    walkMp4Boxes(file, 0, file.size(), meta, nullptr, 0);
+}
+
+void parseVorbisCommentBlock(const QByteArray& data, ParsedTrackMetadata& meta, QString* outLyrics = nullptr) {
+    if (data.size() < 8) return;
+    const auto* d = reinterpret_cast<const unsigned char*>(data.constData());
+    size_t pos = 0;
+    const uint32_t vendorLen = readLE32(d + pos);
+    pos += 4;
+    if (pos + vendorLen + 4 > static_cast<size_t>(data.size())) return;
+    pos += vendorLen;
+    const uint32_t count = readLE32(d + pos);
+    pos += 4;
+    for (uint32_t i = 0; i < count && pos + 4 <= static_cast<size_t>(data.size()); ++i) {
+        const uint32_t len = readLE32(d + pos);
+        pos += 4;
+        if (pos + len > static_cast<size_t>(data.size())) break;
+        const QString comment = QString::fromUtf8(data.constData() + pos, static_cast<qsizetype>(len));
+        pos += len;
+        const qsizetype eq = comment.indexOf(QLatin1Char('='));
+        if (eq <= 0) continue;
+        const QString key = comment.left(eq).trimmed().toUpper();
+        const QString val = comment.mid(eq + 1).trimmed();
+
+        if (key == QStringLiteral("TITLE")) meta.title = val;
+        else if (key == QStringLiteral("ARTIST")) meta.artist = val;
+        else if (key == QStringLiteral("ALBUMARTIST") || key == QStringLiteral("ALBUM ARTIST")) meta.albumArtist = val;
+        else if (key == QStringLiteral("ALBUM")) meta.album = val;
+        else if (key == QStringLiteral("DATE") || key == QStringLiteral("YEAR")) {
+            const int y = parseYearFromText(val);
+            if (y > 0) meta.year = y;
+        } else if (key == QStringLiteral("TRACKNUMBER")) {
+            meta.trackNumber = parseLeadingInt(val);
+        } else if (key == QStringLiteral("DISCNUMBER") || key == QStringLiteral("DISC")) {
+            const int dn = parseLeadingInt(val);
+            if (dn > 0) meta.discNumber = dn;
+        } else if (outLyrics && (key == QStringLiteral("SYNCEDLYRICS") || key == QStringLiteral("LYRICS") || key == QStringLiteral("UNSYNCEDLYRICS"))) {
+            if (outLyrics->isEmpty() || key == QStringLiteral("SYNCEDLYRICS")) {
+                *outLyrics = comment.mid(eq + 1);
+            }
+        } else if (key == QStringLiteral("METADATA_BLOCK_PICTURE") && meta.embeddedCoverData.isEmpty()) {
+            const QByteArray pic = QByteArray::fromBase64(val.toLatin1());
+            if (pic.size() >= 32) {
+                const auto* pd = reinterpret_cast<const unsigned char*>(pic.constData());
+                size_t p = 4;
+                const uint32_t mimeLen = readBE32(pd + p); p += 4;
+                if (p + mimeLen + 4 <= static_cast<size_t>(pic.size())) {
+                    const QString mime = QString::fromLatin1(pic.constData() + p, static_cast<qsizetype>(mimeLen));
+                    p += mimeLen;
+                    const uint32_t descLen = readBE32(pd + p); p += 4;
+                    if (p + descLen + 20 <= static_cast<size_t>(pic.size())) {
+                        p += descLen + 16;
+                        const uint32_t picLen = readBE32(pd + p); p += 4;
+                        if (picLen > 0 && p + picLen <= static_cast<size_t>(pic.size())) {
+                            meta.embeddedCoverMime = mime;
+                            meta.embeddedCoverData = pic.mid(static_cast<qsizetype>(p), static_cast<qsizetype>(picLen));
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+void parseOgg(QFile& file, ParsedTrackMetadata& meta, QString* outLyrics = nullptr) {
+    // Read initial header packets (first ~128 KB) for codec info + VorbisComment / OpusTags
+    const QByteArray head = file.read(std::min<qint64>(file.size(), 256 * 1024));
+    if (head.size() < 32 || head.left(4) != "OggS") return;
+
+    bool isOpus = false;
+    QByteArray assembledPackets;
+    qsizetype pos = 0;
+    int pagesRead = 0;
+    while (pos + 27 <= head.size() && pagesRead < 16) {
+        if (head.mid(pos, 4) != "OggS") break;
+        const uint8_t segCount = static_cast<uint8_t>(head[pos + 26]);
+        if (pos + 27 + segCount > head.size()) break;
+        int bodySize = 0;
+        for (int i = 0; i < segCount; ++i) {
+            bodySize += static_cast<uint8_t>(head[pos + 27 + i]);
+        }
+        const qsizetype bodyStart = pos + 27 + segCount;
+        if (bodyStart + bodySize > head.size()) break;
+        const QByteArray pagePayload = head.mid(bodyStart, bodySize);
+
+        if (pagesRead == 0) {
+            if (pagePayload.size() >= 19 && pagePayload.left(8) == "OpusHead") {
+                isOpus = true;
+                meta.codec = QStringLiteral("OPUS");
+                meta.sampleRate = 48000;
+                meta.bitDepth = 16;
+            } else if (pagePayload.size() >= 16 && pagePayload.left(7) == "\x01vorbis") {
+                meta.codec = QStringLiteral("OGG");
+                meta.sampleRate = static_cast<int>(readLE32(reinterpret_cast<const unsigned char*>(pagePayload.constData()) + 12));
+                meta.bitDepth = 16;
+            }
+        } else {
+            assembledPackets.append(pagePayload);
+        }
+        pos = bodyStart + bodySize;
+        ++pagesRead;
+    }
+
+    const qsizetype opusTagIdx = assembledPackets.indexOf("OpusTags");
+    if (opusTagIdx >= 0) {
+        parseVorbisCommentBlock(assembledPackets.mid(opusTagIdx + 8), meta, outLyrics);
+    } else {
+        const qsizetype vorbisTagIdx = assembledPackets.indexOf("\x03vorbis");
+        if (vorbisTagIdx >= 0) {
+            parseVorbisCommentBlock(assembledPackets.mid(vorbisTagIdx + 7), meta, outLyrics);
+        }
+    }
+
+    // Read last 64 KB to find the final OggS granule position for exact duration
+    const qint64 tailSize = std::min<qint64>(file.size(), 65536);
+    if (file.seek(file.size() - tailSize)) {
+        const QByteArray tail = file.read(tailSize);
+        const qsizetype lastOgg = tail.lastIndexOf("OggS");
+        if (lastOgg >= 0 && lastOgg + 14 <= tail.size()) {
+            const uint64_t granule = readLE64(reinterpret_cast<const unsigned char*>(tail.constData()) + lastOgg + 6);
+            const int sr = isOpus ? 48000 : meta.sampleRate;
+            if (sr > 0 && granule > 0 && granule < (1ULL << 60)) {
+                meta.durationMs = static_cast<std::int64_t>((granule * 1000ULL) / static_cast<uint64_t>(sr));
+            }
+        }
+    }
+}
+
+double readIeeeExtended80(const unsigned char b[10]) {
+    const int sign = (b[0] & 0x80) ? -1 : 1;
+    const int expon = ((b[0] & 0x7F) << 8) | b[1];
+    const uint64_t hi = readBE32(b + 2);
+    const uint64_t lo = readBE32(b + 6);
+    if (expon == 0 && hi == 0 && lo == 0) return 0.0;
+    const double mant = static_cast<double>(hi) * 4294967296.0 + static_cast<double>(lo);
+    return sign * std::ldexp(mant, expon - 16383 - 63);
+}
+
+void parseAiff(QFile& file, ParsedTrackMetadata& meta) {
+    const QByteArray hdr = file.read(12);
+    if (hdr.size() < 12 || hdr.left(4) != "FORM" || (hdr.mid(8, 4) != "AIFF" && hdr.mid(8, 4) != "AIFC")) {
+        return;
+    }
+    meta.codec = QStringLiteral("AIFF");
+    while (!file.atEnd()) {
+        const QByteArray ch = file.read(8);
+        if (ch.size() < 8) break;
+        const QByteArray id = ch.left(4);
+        const uint32_t sz = readBE32(reinterpret_cast<const unsigned char*>(ch.constData()) + 4);
+        const qint64 nextPos = file.pos() + sz + (sz & 1u);
+        if (id == "COMM" && sz >= 18) {
+            const QByteArray d = file.read(18);
+            if (d.size() >= 18) {
+                const auto* p = reinterpret_cast<const unsigned char*>(d.constData());
+                const uint32_t frames = readBE32(p + 2);
+                const uint16_t bps = readBE16(p + 6);
+                const double sr = readIeeeExtended80(p + 8);
+                meta.bitDepth = bps;
+                if (sr >= 8000.0 && sr <= 384000.0) {
+                    meta.sampleRate = static_cast<int>(std::llround(sr));
+                    meta.durationMs = static_cast<std::int64_t>((static_cast<double>(frames) * 1000.0) / sr);
+                }
+            }
+        } else if (id == "ID3 " && sz > 10 && sz <= 20 * 1024 * 1024) {
+            parseId3v2(file, meta);
+        }
+        if (!file.seek(nextPos)) break;
+    }
+}
+
+void parseDsf(QFile& file, ParsedTrackMetadata& meta) {
+    const QByteArray dsdHdr = file.read(28);
+    if (dsdHdr.size() < 28 || dsdHdr.left(4) != "DSD ") return;
+    const auto* dh = reinterpret_cast<const unsigned char*>(dsdHdr.constData());
+    const uint64_t metaOffset = readLE64(dh + 20);
+
+    const QByteArray fmtHdr = file.read(52);
+    if (fmtHdr.size() >= 52 && fmtHdr.left(4) == "fmt ") {
+        const auto* fh = reinterpret_cast<const unsigned char*>(fmtHdr.constData());
+        const uint32_t sr = readLE32(fh + 28);
+        const uint32_t bps = readLE32(fh + 32);
+        const uint64_t sampleCount = readLE64(fh + 36);
+        meta.codec = QStringLiteral("DSD");
+        meta.sampleRate = static_cast<int>(sr);
+        meta.bitDepth = static_cast<int>(bps > 0 ? bps : 1);
+        if (sr > 0 && sampleCount > 0) {
+            meta.durationMs = static_cast<std::int64_t>((sampleCount * 1000ULL) / sr);
+        }
+    }
+
+    if (metaOffset > 0 && static_cast<qint64>(metaOffset) < file.size()) {
+        if (file.seek(static_cast<qint64>(metaOffset))) {
+            parseId3v2(file, meta);
+        }
+    }
+}
+
+void parseApeV2Footer(QFile& file, ParsedTrackMetadata& meta) {
+    // APEv2 footer is 32 bytes at EOF (or 128 bytes before EOF if ID3v1 is also present)
+    if (file.size() < 64) return;
+    qint64 footerPos = file.size() - 32;
+    file.seek(footerPos);
+    QByteArray footer = file.read(32);
+    if (footer.size() < 32 || footer.left(8) != "APETAGEX") {
+        if (file.size() >= 160) {
+            footerPos = file.size() - 160;
+            file.seek(footerPos);
+            footer = file.read(32);
+        }
+    }
+    if (footer.size() < 32 || footer.left(8) != "APETAGEX") return;
+
+    const auto* f = reinterpret_cast<const unsigned char*>(footer.constData());
+    const uint32_t tagSize = readLE32(f + 12); // includes 32-byte footer, excludes optional header
+    const uint32_t itemCount = readLE32(f + 16);
+    if (tagSize <= 32 || tagSize > 20 * 1024 * 1024 || itemCount == 0 || itemCount > 256) return;
+
+    const qint64 itemsStart = footerPos + 32 - static_cast<qint64>(tagSize);
+    if (itemsStart < 0 || !file.seek(itemsStart)) return;
+    const QByteArray payload = file.read(static_cast<qint64>(tagSize) - 32);
+    const auto* d = reinterpret_cast<const unsigned char*>(payload.constData());
+
+    qsizetype pos = 0;
+    for (uint32_t i = 0; i < itemCount && pos + 9 <= payload.size(); ++i) {
+        const uint32_t valLen = readLE32(d + pos);
+        const uint32_t flags = readLE32(d + pos + 4);
+        pos += 8;
+        const qsizetype nullIdx = payload.indexOf('\0', pos);
+        if (nullIdx < 0) break;
+        const QString key = QString::fromLatin1(payload.mid(pos, nullIdx - pos)).trimmed().toUpper();
+        pos = nullIdx + 1;
+        if (pos + static_cast<qsizetype>(valLen) > payload.size()) break;
+        const QByteArray rawVal = payload.mid(pos, static_cast<qsizetype>(valLen));
+        pos += static_cast<qsizetype>(valLen);
+
+        const uint32_t itemType = (flags >> 1) & 0x3u;
+        if (itemType == 0) { // UTF-8 text
+            const QString val = QString::fromUtf8(rawVal).trimmed();
+            if (key == QStringLiteral("TITLE")) meta.title = val;
+            else if (key == QStringLiteral("ARTIST")) meta.artist = val;
+            else if (key == QStringLiteral("ALBUM ARTIST") || key == QStringLiteral("ALBUMARTIST")) meta.albumArtist = val;
+            else if (key == QStringLiteral("ALBUM")) meta.album = val;
+            else if (key == QStringLiteral("YEAR") || key == QStringLiteral("DATE")) {
+                const int y = parseYearFromText(val);
+                if (y > 0) meta.year = y;
+            } else if (key == QStringLiteral("TRACK")) {
+                meta.trackNumber = parseLeadingInt(val);
+            } else if (key == QStringLiteral("DISC") || key == QStringLiteral("DISCNUMBER")) {
+                const int dn = parseLeadingInt(val);
+                if (dn > 0) meta.discNumber = dn;
+            }
+        } else if (itemType == 1 && key.startsWith(QStringLiteral("COVER ART")) && meta.embeddedCoverData.isEmpty()) {
+            // Binary APE cover: null-terminated filename followed by raw image bytes
+            const qsizetype sep = rawVal.indexOf('\0');
+            if (sep >= 0 && sep + 1 < rawVal.size()) {
+                const QString fname = QString::fromUtf8(rawVal.left(sep)).toLower();
+                meta.embeddedCoverMime = fname.endsWith(QStringLiteral(".png"))
+                                             ? QStringLiteral("image/png")
+                                             : QStringLiteral("image/jpeg");
+                meta.embeddedCoverData = rawVal.mid(sep + 1);
+            }
+        }
+    }
+}
+
+void probeWithFfprobe(const QString& filePath, ParsedTrackMetadata& meta) {
+    QString ffprobeExe = QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("ffprobe.exe"));
+    if (!QFileInfo::exists(ffprobeExe)) {
+        ffprobeExe = QStandardPaths::findExecutable(QStringLiteral("ffprobe"));
+    }
+    if (ffprobeExe.isEmpty()) return;
+
+    QProcess proc;
+    proc.start(ffprobeExe, {
+        QStringLiteral("-v"), QStringLiteral("quiet"),
+        QStringLiteral("-print_format"), QStringLiteral("json"),
+        QStringLiteral("-show_format"),
+        QStringLiteral("-show_streams"),
+        filePath
+    });
+    if (!proc.waitForFinished(4000) || proc.exitCode() != 0) return;
+
+    const QJsonDocument doc = QJsonDocument::fromJson(proc.readAllStandardOutput());
+    if (!doc.isObject()) return;
+    const QJsonObject root = doc.object();
+    const QJsonObject fmt = root.value(QStringLiteral("format")).toObject();
+
+    if (meta.durationMs <= 0) {
+        const double durSec = fmt.value(QStringLiteral("duration")).toString().toDouble();
+        if (durSec > 0.0) meta.durationMs = static_cast<std::int64_t>(std::llround(durSec * 1000.0));
+    }
+
+    for (const auto& sv : root.value(QStringLiteral("streams")).toArray()) {
+        const QJsonObject st = sv.toObject();
+        if (st.value(QStringLiteral("codec_type")).toString() != QStringLiteral("audio")) continue;
+        if (meta.sampleRate <= 0) meta.sampleRate = st.value(QStringLiteral("sample_rate")).toString().toInt();
+        if (meta.bitDepth <= 0) {
+            const int bps = st.value(QStringLiteral("bits_per_raw_sample")).toString().toInt();
+            const int b2 = st.value(QStringLiteral("bits_per_sample")).toInt();
+            meta.bitDepth = bps > 0 ? bps : (b2 > 0 ? b2 : 16);
+        }
+        const QString cname = st.value(QStringLiteral("codec_name")).toString().toUpper();
+        if (!cname.isEmpty() && (meta.codec == QStringLiteral("M4A") || meta.codec == QStringLiteral("MP4") || meta.codec == QStringLiteral("MKA"))) {
+            meta.codec = cname;
+        }
+        break;
+    }
+
+    const QJsonObject tags = fmt.value(QStringLiteral("tags")).toObject();
+    for (auto it = tags.constBegin(); it != tags.constEnd(); ++it) {
+        const QString k = it.key().trimmed().toUpper();
+        const QString v = it.value().toString().trimmed();
+        if (v.isEmpty()) continue;
+        if (k == QStringLiteral("TITLE") && meta.title.isEmpty()) meta.title = v;
+        else if (k == QStringLiteral("ARTIST") && meta.artist.isEmpty()) meta.artist = v;
+        else if ((k == QStringLiteral("ALBUM_ARTIST") || k == QStringLiteral("ALBUMARTIST")) && meta.albumArtist.isEmpty()) meta.albumArtist = v;
+        else if (k == QStringLiteral("ALBUM") && meta.album.isEmpty()) meta.album = v;
+        else if ((k == QStringLiteral("DATE") || k == QStringLiteral("YEAR")) && meta.year <= 0) {
+            const int y = parseYearFromText(v);
+            if (y > 0) meta.year = y;
+        } else if (k == QStringLiteral("TRACK") && meta.trackNumber <= 0) {
+            meta.trackNumber = parseLeadingInt(v);
+        } else if ((k == QStringLiteral("DISC") || k == QStringLiteral("DISCNUMBER")) && meta.discNumber <= 1) {
+            const int dn = parseLeadingInt(v);
+            if (dn > 0) meta.discNumber = dn;
+        }
+    }
+}
+
 } // namespace
 
 bool MetadataReader::isSupportedAudioFile(const QString& filePath) {
+    static const QSet<QString> kSupportedExts = {
+        QStringLiteral("flac"), QStringLiteral("wav"),  QStringLiteral("mp3"),
+        QStringLiteral("m4a"),  QStringLiteral("aac"),  QStringLiteral("alac"),
+        QStringLiteral("ogg"),  QStringLiteral("oga"),  QStringLiteral("opus"),
+        QStringLiteral("aiff"), QStringLiteral("aif"),  QStringLiteral("aifc"),
+        QStringLiteral("ape"),  QStringLiteral("wv"),   QStringLiteral("wma"),
+        QStringLiteral("dsf"),  QStringLiteral("dff"),  QStringLiteral("mka"),
+        QStringLiteral("webm"), QStringLiteral("mp4"),  QStringLiteral("m4b"),
+        QStringLiteral("m4r"),  QStringLiteral("mpc"),  QStringLiteral("tta"),
+        QStringLiteral("tak"),  QStringLiteral("ac3"),  QStringLiteral("dts"),
+        QStringLiteral("caf"),  QStringLiteral("amr"),  QStringLiteral("w64"),
+        QStringLiteral("spx"),  QStringLiteral("ofr")
+    };
     const QString ext = QFileInfo(filePath).suffix().toLower();
-    return ext == QStringLiteral("flac") ||
-           ext == QStringLiteral("wav") ||
-           ext == QStringLiteral("mp3");
+    return kSupportedExts.contains(ext);
 }
 
 ParsedTrackMetadata MetadataReader::read(const QString& filePath) {
@@ -443,9 +933,31 @@ ParsedTrackMetadata MetadataReader::read(const QString& filePath) {
     if (file.open(QIODevice::ReadOnly)) {
         if (ext == QStringLiteral("flac")) {
             parseFlac(file, meta);
-        } else if (ext == QStringLiteral("wav")) {
+        } else if (ext == QStringLiteral("wav") || ext == QStringLiteral("w64")) {
             parseWav(file, meta);
         } else if (ext == QStringLiteral("mp3")) {
+            parseId3v2(file, meta);
+            meta.bitDepth = 16;
+        } else if (ext == QStringLiteral("m4a") || ext == QStringLiteral("mp4") ||
+                   ext == QStringLiteral("m4b") || ext == QStringLiteral("m4r") ||
+                   ext == QStringLiteral("alac")) {
+            parseMp4(file, meta);
+        } else if (ext == QStringLiteral("ogg") || ext == QStringLiteral("oga") ||
+                   ext == QStringLiteral("opus") || ext == QStringLiteral("spx")) {
+            parseOgg(file, meta);
+        } else if (ext == QStringLiteral("aiff") || ext == QStringLiteral("aif") || ext == QStringLiteral("aifc")) {
+            parseAiff(file, meta);
+        } else if (ext == QStringLiteral("dsf")) {
+            parseDsf(file, meta);
+        } else if (ext == QStringLiteral("ape") || ext == QStringLiteral("wv") ||
+                   ext == QStringLiteral("mpc") || ext == QStringLiteral("tta") ||
+                   ext == QStringLiteral("tak") || ext == QStringLiteral("ofr")) {
+            parseApeV2Footer(file, meta);
+            if (meta.title.isEmpty()) {
+                file.seek(0);
+                parseId3v2(file, meta);
+            }
+        } else if (ext == QStringLiteral("aac")) {
             parseId3v2(file, meta);
             meta.bitDepth = 16;
         }
@@ -453,7 +965,21 @@ ParsedTrackMetadata MetadataReader::read(const QString& filePath) {
     }
 
     if (meta.durationMs <= 0 || meta.sampleRate <= 0) {
-        probeWithMiniAudio(filePath, meta);
+        if (ext == QStringLiteral("flac") || ext == QStringLiteral("wav") || ext == QStringLiteral("mp3")) {
+            probeWithMiniAudio(filePath, meta);
+        }
+    }
+
+    // Native Windows Media Foundation probe (zero external tools — handles WMA, M4A, AAC, MP4, OGG...)
+    if (meta.durationMs <= 0 || meta.sampleRate <= 0) {
+        audio::probeAudioPropertiesMediaFoundation(filePath, meta.durationMs, meta.sampleRate, meta.bitDepth);
+    }
+
+    // Universal ffprobe fallback for exotic audiophile containers (APE, WavPack, DSD, MKA, AC3, DTS...)
+    if (meta.durationMs <= 0 || meta.sampleRate <= 0 || meta.title.isEmpty()) {
+        if (ext != QStringLiteral("flac") && ext != QStringLiteral("wav") && ext != QStringLiteral("mp3")) {
+            probeWithFfprobe(filePath, meta);
+        }
     }
 
     applyFilenameFallbacks(filePath, meta);
@@ -472,7 +998,8 @@ QString MetadataReader::findFolderCover(const QString& folderPath) {
     const QStringList exts = {
         QStringLiteral("jpg"),
         QStringLiteral("jpeg"),
-        QStringLiteral("png")
+        QStringLiteral("png"),
+        QStringLiteral("webp")
     };
 
     for (const QString& name : preferredNames) {
@@ -486,7 +1013,7 @@ QString MetadataReader::findFolderCover(const QString& folderPath) {
 
     // Fallback: any image in the album folder
     const QFileInfoList images = dir.entryInfoList(
-        {QStringLiteral("*.jpg"), QStringLiteral("*.jpeg"), QStringLiteral("*.png")},
+        {QStringLiteral("*.jpg"), QStringLiteral("*.jpeg"), QStringLiteral("*.png"), QStringLiteral("*.webp")},
         QDir::Files,
         QDir::Name
     );
@@ -694,6 +1221,18 @@ QString MetadataReader::readEmbeddedLyrics(const QString& filePath) {
     }
     if (ext == QStringLiteral("mp3")) {
         return readMp3EmbeddedLyrics(file);
+    }
+    if (ext == QStringLiteral("m4a") || ext == QStringLiteral("mp4") || ext == QStringLiteral("alac")) {
+        ParsedTrackMetadata dummy;
+        QString lyr;
+        walkMp4Boxes(file, 0, file.size(), dummy, &lyr, 0);
+        return lyr;
+    }
+    if (ext == QStringLiteral("ogg") || ext == QStringLiteral("oga") || ext == QStringLiteral("opus")) {
+        ParsedTrackMetadata dummy;
+        QString lyr;
+        parseOgg(file, dummy, &lyr);
+        return lyr;
     }
     return {};
 }

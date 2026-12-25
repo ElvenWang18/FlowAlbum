@@ -2,7 +2,7 @@
 ; Builds a self-contained, zero-dependency, modern Windows 10/11 Setup executable.
 
 #define MyAppName "FlowAlbum"
-#define MyAppVersion "0.4.5"
+#define MyAppVersion "0.5.0"
 #define MyAppPublisher "FlowAlbum"
 #define MyAppExeName "FlowAlbum.exe"
 

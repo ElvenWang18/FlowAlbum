@@ -11,6 +11,8 @@ struct RemoteLyricResult {
     bool success = false;
     bool notFound = false;
     bool instrumental = false;
+    bool isYrc = false;
+    QString providerName;
     QString syncedLyrics;
     QString plainLyrics;
     QString errorString;

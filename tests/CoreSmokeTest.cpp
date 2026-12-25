@@ -734,6 +734,53 @@ int main(int argc, char* argv[]) {
               "Multi-CD discNumber/discTotal/availableDiscs round-trip cleanly");
     }
 
-    std::cout << "[PASS] All FlowAlbum V0.4 CDDA, multi-CD search, ripper, dual-output, EQ & core checks passed!" << std::endl;
+    // 21. Universal Audio Format Recognition & NetEase YRC Word-by-Word Parser + Plain LRC Per-Char Pacing
+    {
+        for (const QString& ext : {QStringLiteral("flac"), QStringLiteral("wav"), QStringLiteral("mp3"),
+                                   QStringLiteral("m4a"), QStringLiteral("aac"), QStringLiteral("alac"),
+                                   QStringLiteral("ogg"), QStringLiteral("opus"), QStringLiteral("aiff"),
+                                   QStringLiteral("ape"), QStringLiteral("wv"), QStringLiteral("wma"),
+                                   QStringLiteral("dsf"), QStringLiteral("dff"), QStringLiteral("mka")}) {
+            CHECK(core::MetadataReader::isSupportedAudioFile(QStringLiteral("test.") + ext),
+                  "MetadataReader accepts universal audio format");
+        }
+
+        const QString yrcSample = QStringLiteral(
+            "[9470,3110](9470,420,0)缠(9890,430,0)绵(10320,420,0)是(10740,450,0)首(11190,1390,0)诗\n"
+            "[13090,2640](13090,320,0)很(13410,550,0)容(13960,460,0)易(14420,280,0)迷(14700,1030,0)失\n"
+            "\n---TLYRIC---\n"
+            "[00:09.47]Lingering love is a poem\n"
+        );
+        const auto yrcDoc = lyrics::LyricParser::parseText(yrcSample, QStringLiteral("test.yrc"));
+        CHECK(yrcDoc.format == lyrics::LyricFormat::Yrc && yrcDoc.isSynced && yrcDoc.isWordByWord,
+              "NetEase YRC word-by-word format detected");
+        CHECK(yrcDoc.hasTranslation, "YRC merged bundled translation");
+        bool foundPoemLine = false;
+        for (const auto& l : yrcDoc.lines) {
+            if (l.text == QStringLiteral("缠绵是首诗")) {
+                foundPoemLine = true;
+                CHECK(l.words.size() == 5 && l.words[0].startMs == 9470 && l.words[4].endMs == 12580,
+                      "YRC parsed exact millisecond per-character timings");
+                CHECK(l.translation == QStringLiteral("Lingering love is a poem"),
+                      "YRC line attached translation accurately");
+            }
+        }
+        CHECK(foundPoemLine, "YRC lyric line present");
+
+        // Plain LRC also synthesizes natural per-character tokens for Apple Music lift-enlarge wave
+        const QString plainSyncLrc = QStringLiteral("[00:10.00]故事从一片落叶开始\n[00:15.00]我好想你\n");
+        const auto synthDoc = lyrics::LyricParser::parseText(plainSyncLrc, QStringLiteral("plain.lrc"));
+        CHECK(synthDoc.format == lyrics::LyricFormat::Lrc && !synthDoc.isWordByWord,
+              "Plain LRC keeps Lrc format flag");
+        bool foundSynthWords = false;
+        for (const auto& l : synthDoc.lines) {
+            if (l.text == QStringLiteral("我好想你")) {
+                foundSynthWords = (l.words.size() == 4);
+            }
+        }
+        CHECK(foundSynthWords, "Plain LRC synthesizes per-character timing tokens for Apple Music animation");
+    }
+
+    std::cout << "[PASS] All FlowAlbum V0.5 universal audio, YRC lyrics, CDDA, multi-CD, dual-output, EQ & core checks passed!" << std::endl;
     return 0;
 }

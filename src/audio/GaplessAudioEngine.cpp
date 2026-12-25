@@ -5,6 +5,7 @@
 
 #include "GaplessAudioEngine.h"
 #include "PcmResampler44to48.h"
+#include "UniversalTrackSource.h"
 
 #include <algorithm>
 #include <chrono>
@@ -525,10 +526,17 @@ std::unique_ptr<IAudioTrackSource> GaplessAudioEngine::openTrackSource(const cor
     }
 
     auto fileSource = std::make_unique<FileTrackSource>();
-    if (!fileSource->open(track.filePath, kOutputSampleRate, kOutputChannels)) {
-        return nullptr;
+    if (fileSource->open(track.filePath, kOutputSampleRate, kOutputChannels)) {
+        return fileSource;
     }
-    return fileSource;
+
+    // Fallback to universal decoder chain (Windows Media Foundation -> FFmpeg pipe)
+    // supporting ALAC/AAC (.m4a), WMA, OGG, Opus, APE, WavPack, AIFF, DSD (.dsf/.dff), MKA, WEBM, etc.
+    return openUniversalTrackSource(track.filePath,
+                                    kOutputSampleRate,
+                                    kOutputChannels,
+                                    track.durationMs,
+                                    startImmediately);
 }
 
 void GaplessAudioEngine::preloadNextSourceLocked() {

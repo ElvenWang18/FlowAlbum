@@ -157,7 +157,10 @@ QString LyricModel::sourceLabel() const {
     switch (m_doc.source) {
     case lyrics::LyricSource::LocalSidecar: return QStringLiteral("本地歌词");
     case lyrics::LyricSource::EmbeddedTag: return QStringLiteral("内嵌标签");
-    case lyrics::LyricSource::LocalCache: return QStringLiteral("已缓存");
+    case lyrics::LyricSource::LocalCache:
+        return m_doc.isWordByWord ? QStringLiteral("逐字缓存") : QStringLiteral("已缓存");
+    case lyrics::LyricSource::RemoteNetEase:
+        return m_doc.isWordByWord ? QStringLiteral("网易云逐字") : QStringLiteral("网易云");
     case lyrics::LyricSource::RemoteLrcLib: return QStringLiteral("LRCLIB");
     case lyrics::LyricSource::UserImported: return QStringLiteral("已导入");
     case lyrics::LyricSource::None:
